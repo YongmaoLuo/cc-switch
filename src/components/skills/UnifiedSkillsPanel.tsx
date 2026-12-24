@@ -1,15 +1,22 @@
-import { createPortal } from "react-dom";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import { useTranslation } from "react-i18next";
 import {
   ArrowUpCircle,
   Check,
   ChevronDown,
+  ListFilter,
   Loader2,
   MoreHorizontal,
   Plus,
   RefreshCw,
+  X,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
@@ -20,6 +27,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -41,16 +49,23 @@ import {
   useImportSkillsFromApps,
   useInstallSkillsFromZip,
   useInstalledSkills,
+  useIsFetchingDiscoverableSkills,
+  useRefreshDiscoverableSkills,
+  useRefreshLocalSkillMetadata,
+  useRefreshSkillRepos,
   useRestoreSkillBackup,
   useScanUnmanagedSkills,
   useSkillBackups,
+  useSkillRepoTokenActions,
+  useSkillRepoTokens,
   useSkillRepos,
   useToggleSkillApp,
   useUninstallSkill,
+  useMissingSkills,
+  useRemoveMissingSkills,
   useUpdateSkill,
 } from "@/hooks/useSkills";
 import type { AppId } from "@/lib/api/types";
-import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { settingsApi, skillsApi } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -67,14 +82,21 @@ import {
 } from "@/components/mcp/AppMatrix";
 import { V7ConfirmDialog } from "@/components/mcp/formBits";
 import { useVisibleAppIds } from "@/components/mcp/useVisibleAppIds";
-import { SkillsPage, useSkillRepoActions } from "./SkillsPage";
+import {
+  SkillsPage,
+  type SkillsShRefreshHandle,
+  useSkillRepoActions,
+} from "./SkillsPage";
 import { RepoManagerPanel } from "./RepoManagerPanel";
 import { SkillImportDialog } from "./SkillImportDialog";
 import { SkillRestoreDialog } from "./SkillRestoreDialog";
 import { SkillsStorageSheet } from "./SkillsStorageSheet";
+import { useSkillsResync } from "./useSkillsResync";
 import { useSkillInstallTargets } from "./useSkillInstallTargets";
 import { describeRepoFailures } from "./repoFailures";
+import { repoWebUrl } from "./repoUrl";
 import type { ZipSkippedSkill } from "@/lib/api/skills";
+import { APP_IDS_WITH } from "@/config/appSpecs";
 
 const BACKUP_DIR = "~/.cc-switch/skill-backups";
 
@@ -84,7 +106,7 @@ const APP_COLUMN_WIDTH = 36;
 const matrixMinWidth = (appCount: number) =>
   8 + 24 + 8 + NAME_MIN_WIDTH + appCount * APP_COLUMN_WIDTH + 40 + 8;
 
-type SkillsView = "installed" | "discover";
+type SkillsView = "installed" | "repos" | "skillssh";
 type StatusFilter = "all" | "updates" | "none" | `app:${AppId}`;
 
 interface WriteFailure {
@@ -95,12 +117,13 @@ const failKey = (id: string, app: AppId) => `${id}\u0000${app}`;
 
 type ConfirmState =
   | { kind: "uninstall"; ids: string[] }
+  | { kind: "removeMissing"; ids: string[] }
   | { kind: "updateAll" }
   | { kind: "deleteBackup"; backup: SkillBackupEntry };
 
 interface UnifiedSkillsPanelProps {
-  /** 从旧的 skillsDiscovery 视图进来时直接打开「发现」段 */
-  initialView?: SkillsView;
+  /** 从旧的 skillsDiscovery 视图进来时直接打开「仓库」页签 */
+  initialView?: SkillsView | "discover";
   onInteractionBlockedChange?: (blocked: boolean) => void;
   onNavigationBlockedChange?: (blocked: boolean) => void;
 }
@@ -130,18 +153,40 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   onNavigationBlockedChange,
 }) => {
   const { t, i18n } = useTranslation();
-  const appIds = useVisibleAppIds(SKILLS_APP_IDS);
+  const appIds = useVisibleAppIds(APP_IDS_WITH.skills);
   const { targets, setTargets, installTo } = useSkillInstallTargets(appIds);
 
-  const [view, setView] = useState<SkillsView>(initialView);
-  // 「发现」段第一次打开后就一直挂着（隐藏而不卸载），来回切不再重新加载仓库列表
-  const [discoverMounted, setDiscoverMounted] = useState(
-    initialView === "discover",
+  const resolvedInitialView: SkillsView =
+    initialView === "discover" ? "repos" : initialView;
+  const [view, setView] = useState<SkillsView>(resolvedInitialView);
+  // 「仓库 / skills.sh」第一次打开后就一直挂着（隐藏而不卸载），来回切不再重新加载
+  const [reposMounted, setReposMounted] = useState(
+    resolvedInitialView === "repos",
+  );
+  const [skillsShMounted, setSkillsShMounted] = useState(
+    resolvedInitialView === "skillssh",
   );
   useEffect(() => {
-    if (view === "discover") setDiscoverMounted(true);
+    if (view === "repos") setReposMounted(true);
+    if (view === "skillssh") setSkillsShMounted(true);
   }, [view]);
   const [discoverQuery, setDiscoverQuery] = useState("");
+  const [skillsShRefresh, setSkillsShRefresh] = useState<SkillsShRefreshHandle>(
+    {
+      canRefresh: false,
+      refreshing: false,
+      refresh: () => undefined,
+    },
+  );
+  const handleSkillsShRefreshChange = useCallback(
+    (handle: SkillsShRefreshHandle) => {
+      setSkillsShRefresh(handle);
+    },
+    [],
+  );
+  const fetchingDiscoverable = useIsFetchingDiscoverableSkills();
+  const refreshDiscoverable = useRefreshDiscoverableSkills();
+  const refreshSkillRepos = useRefreshSkillRepos();
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -155,6 +200,8 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   const [dismissedUnmanaged, setDismissedUnmanaged] = useState<number | null>(
     null,
   );
+  /** 关掉「文件已不在」提示时的数量，数量变了再提示 */
+  const [dismissedMissing, setDismissedMissing] = useState<number | null>(null);
   /** 关掉的是哪一次检查的「仓库没读到」横幅（按检查时间记） */
   const [dismissedRepoFailAt, setDismissedRepoFailAt] = useState<number | null>(
     null,
@@ -177,6 +224,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
     error: loadError,
     refetch,
   } = useInstalledSkills();
+  // 列表先用数据库快照渲染；本地元数据在后台线程刷新，有新结果时才刷新列表。
+  // 独立 query 让开关/安装引起的列表失效不再重复扫描 SSOT 目录（issue #7848）。
+  useRefreshLocalSkillMetadata();
   const {
     data: skillBackups = [],
     refetch: refetchSkillBackups,
@@ -186,6 +236,8 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   const toggleAppMutation = useToggleSkillApp();
   const bulkToggleAppMutation = useBulkToggleSkillApp();
   const uninstallMutation = useUninstallSkill();
+  const { data: missingIds } = useMissingSkills();
+  const removeMissingMutation = useRemoveMissingSkills();
   const restoreBackupMutation = useRestoreSkillBackup();
   // 进入页面时静默扫描一次「本机已有但未管理」的 Skill
   const { data: unmanagedSkills, refetch: scanUnmanaged } =
@@ -201,12 +253,14 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   const skillUpdates = updateCheck?.updates;
   const updateRepoFailures = updateCheck?.failures ?? [];
   const updateSkillMutation = useUpdateSkill();
+  const { resync: resyncToApps, isPending: resyncPending } = useSkillsResync();
 
   const mutationPending =
     deleteBackupMutation.isPending ||
     toggleAppMutation.isPending ||
     bulkToggleAppMutation.isPending ||
     uninstallMutation.isPending ||
+    removeMissingMutation.isPending ||
     restoreBackupMutation.isPending ||
     importMutation.isPending ||
     installFromZipMutation.isPending ||
@@ -262,6 +316,13 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   const noun = t("skillsPage.noun");
   const installedSkills = skills ?? [];
 
+  // ─── 文件已不在的 Skill ─────────────────────────────────────────────
+  const missingIdSet = useMemo(() => new Set(missingIds), [missingIds]);
+  const missingSkills = installedSkills.filter((skill) =>
+    missingIdSet.has(skill.id),
+  );
+  const nMissing = missingSkills.length;
+
   // ─── 更新 ───────────────────────────────────────────────────────────
   const applicableSkillUpdates = useMemo(() => {
     const installedIds = new Set(installedSkills.map((skill) => skill.id));
@@ -313,7 +374,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   }, [installedSkills]);
 
   const enabledCount = (skill: InstalledSkill) =>
-    SKILLS_APP_IDS.filter((app) => skill.apps[app]).length;
+    APP_IDS_WITH.skills.filter((app) => skill.apps[app]).length;
 
   const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
   const filteredSkills = useMemo(() => {
@@ -385,9 +446,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
     row?.focus?.({ preventScroll: true });
   }, [highlightId, view]);
 
-  // 在「发现」段按 Escape 回到「已安装」
+  // 在「仓库 / skills.sh」段按 Escape 回到「已安装」
   useEffect(() => {
-    if (view !== "discover") return;
+    if (view === "installed") return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.body.style.overflow === "hidden") return;
@@ -538,7 +599,19 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   };
 
   // ─── 卸载 / 更新 ────────────────────────────────────────────────────
-  const uninstallIds = async (ids: string[]) => {
+  /** 没有主副本可比对的，普通卸载可能删掉用户自己的同名目录：这些只移除记录 */
+  const askUninstall = (ids: string[]) =>
+    setConfirm({
+      kind: ids.every((id) => missingIdSet.has(id))
+        ? "removeMissing"
+        : "uninstall",
+      ids,
+    });
+
+  const uninstallIds = async (allIds: string[]) => {
+    const recordOnly = allIds.filter((id) => missingIdSet.has(id));
+    if (recordOnly.length > 0 && !(await removeMissing(recordOnly))) return;
+    const ids = allIds.filter((id) => !missingIdSet.has(id));
     if (!beginWrite(true)) return;
     const done: InstalledSkill[] = [];
     let piWarning: string | undefined;
@@ -587,6 +660,26 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
     };
     if (piWarning) toast.warning(text, options);
     else toast.success(text, options);
+  };
+
+  const removeMissing = async (ids: string[]) => {
+    if (!beginWrite(true)) return false;
+    try {
+      const removed = await removeMissingMutation.mutateAsync(ids);
+      if (removed.length > 0) {
+        toast.success(
+          t("skillsPage.toast.missingRemoved", { count: removed.length }),
+          { closeButton: true },
+        );
+      }
+      return true;
+    } catch (error) {
+      toast.error(t("common.error"), { description: String(error) });
+      return false;
+    } finally {
+      setConfirm(null);
+      endWrite();
+    }
   };
 
   const updateIds = async (ids: string[], allowOpenDialog = false) => {
@@ -658,6 +751,16 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       toast.error(t("common.error"), { description: String(error) });
     } finally {
       checkUpdatesLockRef.current = false;
+    }
+  };
+
+  // 「立即重新同步」也放在 ⋯ 菜单（#9417）：不用每次打开「存储与同步」对话框
+  const handleResyncToApps = async () => {
+    if (resyncPending || !beginWrite()) return;
+    try {
+      await resyncToApps();
+    } finally {
+      endWrite();
     }
   };
 
@@ -863,7 +966,11 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
     const url =
       skill.readmeUrl ||
       (skill.repoOwner && skill.repoName
-        ? `https://github.com/${skill.repoOwner}/${skill.repoName}`
+        ? repoWebUrl({
+            host: skill.repoHost,
+            owner: skill.repoOwner,
+            name: skill.repoName,
+          })
         : undefined);
     if (!url) return;
     try {
@@ -909,11 +1016,77 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   const loadOk = !isLoading && !isError;
   const selectionActive = selected.size > 0;
 
-  // 可更新的数量只在工具栏的「全部更新（N 个）」上说一次；要只看可更新的，用状态筛选
+  // 统一页头刷新 / 检查更新按钮（对齐 PluginsPage）
+  const headerRefresh =
+    view === "installed" ? (
+      <HoverTip
+        content={
+          lastCheckedText
+            ? t("skillsPage.lastChecked", { when: lastCheckedText })
+            : undefined
+        }
+      >
+        <Button
+          type="button"
+          variant="quiet"
+          size="regular"
+          className="shrink-0"
+          disabled={controlsDisabled || nInstalled === 0}
+          onClick={() => void handleCheckUpdates()}
+        >
+          {isCheckingUpdates ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <RefreshCw className="h-4 w-4" strokeWidth={2} />
+          )}
+          {isCheckingUpdates
+            ? t("skills.checkingUpdates")
+            : t("skills.checkUpdates")}
+        </Button>
+      </HoverTip>
+    ) : view === "repos" ? (
+      <Button
+        type="button"
+        variant="quiet"
+        size="regular"
+        className="shrink-0"
+        disabled={fetchingDiscoverable}
+        onClick={() => {
+          void refreshDiscoverable();
+          void refreshSkillRepos();
+        }}
+      >
+        <RefreshCw
+          className={cn("h-4 w-4", fetchingDiscoverable && "animate-spin")}
+          strokeWidth={2}
+        />
+        {t("skillsPage.discover.reload")}
+      </Button>
+    ) : (
+      <Button
+        type="button"
+        variant="quiet"
+        size="regular"
+        className="shrink-0"
+        disabled={!skillsShRefresh.canRefresh || skillsShRefresh.refreshing}
+        onClick={skillsShRefresh.refresh}
+      >
+        <RefreshCw
+          className={cn(
+            "h-4 w-4",
+            skillsShRefresh.refreshing && "animate-spin",
+          )}
+          strokeWidth={2}
+        />
+        {t("common.refresh")}
+      </Button>
+    );
+
+  // 可更新的数量只在工具栏的「全部更新（N 个）」上说一次；要只看可更新的，用筛选菜单
   const header = (
     <AppPageHeader
       icon={<SkillsIcon size={20} />}
-      title="Skills"
+      title={t("nav.skills")}
       titleExtra={
         <HelpTip title={t("skillsPage.helpTitle")}>
           {t("skillsPage.help")}
@@ -921,6 +1094,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       }
       actions={
         <>
+          {headerRefresh}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -936,7 +1110,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[220px]">
-              <DropdownMenuItem onSelect={() => setView("discover")}>
+              <DropdownMenuItem onSelect={() => setView("repos")}>
                 {t("skillsPage.addMenu.discover")}
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => void handleInstallFromZip()}>
@@ -964,12 +1138,6 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
             </HoverTip>
             <DropdownMenuContent align="end" className="min-w-[200px]">
               <DropdownMenuItem
-                disabled={controlsDisabled || nInstalled === 0}
-                onSelect={() => void handleCheckUpdates()}
-              >
-                {t("skills.checkUpdates")}
-              </DropdownMenuItem>
-              <DropdownMenuItem
                 disabled={controlsDisabled}
                 onSelect={() => void handleOpenRestoreFromBackup()}
               >
@@ -981,6 +1149,12 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
               >
                 {t("skillsPage.moreMenu.repos")}
               </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={controlsDisabled || resyncPending || nInstalled === 0}
+                onSelect={() => void handleResyncToApps()}
+              >
+                {t("skills.storageSheet.resync")}
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setStorageOpen(true)}>
                 {t("skills.storageSheet.open")}
               </DropdownMenuItem>
@@ -991,14 +1165,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
     />
   );
 
-  // 「已安装 / 发现」换的是整块内容：页面级导航，用下划线页签（不是分段控件）。
-  // 页签行只渲染一份（两段共用，下划线才滑得过去）；各段右侧的控件用 portal 放进 trailing 槽。
-  const [tabsTrailingSlot, setTabsTrailingSlot] =
-    useState<HTMLDivElement | null>(null);
-  const viewTabsTrailing = (owner: SkillsView, trailing: React.ReactNode) =>
-    view === owner && tabsTrailingSlot
-      ? createPortal(trailing, tabsTrailingSlot)
-      : null;
+  // 平铺 3 个一级页签（已安装 / 仓库 / skills.sh），与 Plugins 页一致，页签行不再塞搜索框
   const viewTabs = (
     <PageTabs<SkillsView>
       aria-label={t("skillsPage.viewAria")}
@@ -1006,7 +1173,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       className="h-11"
       value={view}
       onValueChange={(next) => {
-        if (next === "discover" && navigationBlocked) return;
+        if (next !== "installed" && navigationBlocked) return;
         setView(next);
       }}
       items={[
@@ -1017,11 +1184,14 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
             : t("skillsPage.viewInstalled"),
         },
         {
-          value: "discover",
-          label: t("skillsPage.viewDiscover"),
+          value: "repos",
+          label: t("skillsPage.viewRepos"),
+        },
+        {
+          value: "skillssh",
+          label: "skills.sh",
         },
       ]}
-      trailing={<div ref={setTabsTrailingSlot} className="flex items-center" />}
     />
   );
 
@@ -1076,7 +1246,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
               type="button"
               variant="neutral"
               size="regular"
-              onClick={() => setView("discover")}
+              onClick={() => setView("repos")}
             >
               {t("skillsPage.goDiscover")}
             </Button>
@@ -1221,7 +1391,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                         onClick={() => {
                           setDiscoverQuery(searchQuery.trim());
                           setSearchQuery("");
-                          setView("discover");
+                          setView("repos");
                         }}
                       >
                         {t("skillsPage.searchInDiscover", {
@@ -1257,6 +1427,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                     appIds={appIds}
                     checked={selected.has(skill.id)}
                     hasUpdate={Boolean(updatesMap[skill.id])}
+                    missing={missingIdSet.has(skill.id)}
                     isUpdating={
                       updateSkillMutation.isPending &&
                       updateSkillMutation.variables === skill.id
@@ -1294,7 +1465,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                     onOpenDir={() => void openDirectory(skill)}
                     onUninstall={() => {
                       if (writeLockRef.current || interactionBlocked) return;
-                      setConfirm({ kind: "uninstall", ids: [skill.id] });
+                      askUninstall([skill.id]);
                     }}
                   />
                 ))}
@@ -1310,33 +1481,60 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
     nUnmanaged > 0 && dismissedUnmanaged !== nUnmanaged && nInstalled > 0;
   const showUpdateRepoFailBanner =
     updateRepoFailures.length > 0 && dismissedRepoFailAt !== updatesCheckedAt;
-  const showNotices = showUnmanagedBanner || showUpdateRepoFailBanner;
+  const showMissingBanner = nMissing > 0 && dismissedMissing !== nMissing;
+  const showNotices =
+    showUnmanagedBanner || showUpdateRepoFailBanner || showMissingBanner;
   const showInstalledToolbar = loadOk && nInstalled > 0;
 
+  const removeMissingTargets =
+    confirm?.kind === "removeMissing"
+      ? installedSkills.filter((skill) => confirm.ids.includes(skill.id))
+      : [];
   const uninstallTargets =
     confirm?.kind === "uninstall"
       ? installedSkills.filter((skill) => confirm.ids.includes(skill.id))
       : [];
+  const nUninstallMissing = uninstallTargets.filter((skill) =>
+    missingIdSet.has(skill.id),
+  ).length;
 
   return (
     <>
       {header}
       <div id="main-content" className="flex min-h-0 flex-1 flex-col">
         <div className="shrink-0 px-6 pt-1">{viewTabs}</div>
-        {/* 两段打开过就一直挂着，切回来不重新加载；不在看的那段只是隐藏 */}
-        {discoverMounted && (
+        {/* 仓库与 skills.sh 打开过就一直挂着，切回来不重新加载；不在看的那段只是隐藏 */}
+        {reposMounted && (
           <div
             className={cn(
               "min-h-0 flex-1 flex-col",
-              view === "discover" ? "flex" : "hidden",
+              view === "repos" ? "flex" : "hidden",
             )}
           >
             <SkillsPage
-              key={discoverQuery}
+              key={`repos:${discoverQuery}`}
+              source="repos"
               initialQuery={discoverQuery}
-              renderViewTabs={(trailing) =>
-                viewTabsTrailing("discover", trailing)
-              }
+              visibleAppIds={appIds}
+              installTargets={targets}
+              onInstallTargetsChange={setTargets}
+              installTo={installTo}
+              onShowInstalled={showInstalled}
+              onOpenRepoManager={() => setRepoManagerOpen(true)}
+              onOpenSkillsSh={() => setView("skillssh")}
+              onEnableFailures={recordEnableFailures}
+            />
+          </div>
+        )}
+        {skillsShMounted && (
+          <div
+            className={cn(
+              "min-h-0 flex-1 flex-col",
+              view === "skillssh" ? "flex" : "hidden",
+            )}
+          >
+            <SkillsPage
+              source="skillssh"
               visibleAppIds={appIds}
               installTargets={targets}
               onInstallTargetsChange={setTargets}
@@ -1344,6 +1542,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
               onShowInstalled={showInstalled}
               onOpenRepoManager={() => setRepoManagerOpen(true)}
               onEnableFailures={recordEnableFailures}
+              onSkillsShRefreshChange={handleSkillsShRefreshChange}
             />
           </div>
         )}
@@ -1353,11 +1552,13 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
             view === "installed" ? "flex" : "hidden",
           )}
         >
-          {viewTabsTrailing(
-            "installed",
-            showInstalledToolbar ? (
+          {/* 统一单行平铺工具栏（min-h-14 可换行，对齐 MCP / Plugins / 仓库）：
+              左边搜索、筛选、激活标签和计数常驻（多选时也保留，支持连续搜索勾选）；
+              右边优先显示更新进度，其次批量操作，否则有更新时显示「全部更新」 */}
+          {showInstalledToolbar && (
+            <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-6 py-2">
               <MatrixSearch
-                className="w-[280px] min-w-[160px] shrink"
+                className="w-[320px] min-w-[180px] shrink"
                 value={searchQuery}
                 onValueChange={setSearchQuery}
                 placeholder={t("skillsPage.searchPlaceholder")}
@@ -1370,52 +1571,76 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                     : ""
                 }
               />
-            ) : null,
-          )}
-
-          {/* 页签下面一行，和「发现」段同高：左边筛选一直在，右边是更新入口；勾选了行就换成批量操作。
-              窄窗口 + 大缩放时两边放不下就把右边整组折到下一行，不叠在一起 */}
-          {showInstalledToolbar && (
-            <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-6 py-2">
-              <div className="-ms-2.5 flex min-w-0 items-center gap-0.5">
-                <FilterMenu
-                  label={statusLabel(statusFilter)}
-                  active={statusFilter !== "all"}
-                  items={(["all", "updates", "none"] as StatusFilter[]).map(
-                    (value) => ({
-                      key: value,
-                      label: statusLabel(value),
-                      checked: statusFilter === value,
-                      onSelect: () => setStatusFilter(value),
-                    }),
-                  )}
-                />
-                <FilterMenu
-                  label={t("skillsPage.filter.sourceButton", {
-                    source:
-                      sourceFilter === "all"
-                        ? t("skillsPage.filter.all")
-                        : sourceLabel(sourceFilter),
-                  })}
-                  active={sourceFilter !== "all"}
-                  items={[
-                    {
-                      key: "all",
-                      label: t("skillsPage.filter.all"),
-                      checked: sourceFilter === "all",
-                      onSelect: () => setSourceFilter("all"),
-                    },
-                    ...sourceOptions.map(([key, count]) => ({
-                      key,
-                      label: sourceLabel(key),
-                      mono: key !== "local",
-                      count,
-                      checked: sourceFilter === key,
-                      onSelect: () => setSourceFilter(key),
-                    })),
-                  ]}
-                />
-              </div>
+              <InstalledFilterMenu
+                active={filtersActive}
+                statusItems={(["all", "updates", "none"] as StatusFilter[]).map(
+                  (value) => ({
+                    key: value,
+                    label: statusLabel(value),
+                    checked: statusFilter === value,
+                    onSelect: () => setStatusFilter(value),
+                  }),
+                )}
+                sourceItems={[
+                  {
+                    key: "all",
+                    label: t("skillsPage.filter.all"),
+                    checked: sourceFilter === "all",
+                    onSelect: () => setSourceFilter("all"),
+                  },
+                  ...sourceOptions.map(([key, count]) => ({
+                    key,
+                    label: sourceLabel(key),
+                    mono: key !== "local",
+                    count,
+                    checked: sourceFilter === key,
+                    onSelect: () => setSourceFilter(key),
+                  })),
+                ]}
+              />
+              {statusFilter !== "all" && (
+                <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-control bg-subtle px-2 text-caption text-fg-1">
+                  <span>{statusLabel(statusFilter)}</span>
+                  <button
+                    type="button"
+                    aria-label={t("skillsPage.clearFilters")}
+                    onClick={() => setStatusFilter("all")}
+                    className="rounded-sm text-fg-3 transition-colors hover:text-fg-1"
+                  >
+                    <X className="h-3 w-3" strokeWidth={2} />
+                  </button>
+                </span>
+              )}
+              {sourceFilter !== "all" && (
+                <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-control bg-subtle px-2 text-caption text-fg-1">
+                  <span
+                    className={cn(
+                      "max-w-[140px] truncate",
+                      sourceFilter !== "local" && "font-mono",
+                    )}
+                  >
+                    {sourceLabel(sourceFilter)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t("skillsPage.clearFilters")}
+                    onClick={() => setSourceFilter("all")}
+                    className="rounded-sm text-fg-3 transition-colors hover:text-fg-1"
+                  >
+                    <X className="h-3 w-3" strokeWidth={2} />
+                  </button>
+                </span>
+              )}
+              <span className="shrink-0 whitespace-nowrap text-caption tabular-nums text-fg-2">
+                {filteredSkills.length === nInstalled
+                  ? nInstalled === 1
+                    ? t("skillsPage.countOne", { count: nInstalled })
+                    : t("skillsPage.count", { count: nInstalled })
+                  : t("skillsPage.countFiltered", {
+                      shown: filteredSkills.length,
+                      count: nInstalled,
+                    })}
+              </span>
               <div className="flex-1" />
               {updateProgress ? (
                 <Button
@@ -1436,10 +1661,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                 </Button>
               ) : selectionActive ? (
                 <div className="flex shrink-0 flex-wrap items-center gap-0.5">
-                  <span className="shrink-0 whitespace-nowrap pe-1.5 text-body font-medium tabular-nums">
+                  <span className="shrink-0 whitespace-nowrap pe-2 text-body font-medium tabular-nums">
                     {t("skillsPage.bulk.selected", { count: selected.size })}
                   </span>
-                  {/* 列头的批量只按筛选范围走；挑着勾的几行要一次启用到 / 停用某个应用，走这里 */}
                   <AppMenuButton
                     label={t("skillsPage.bulk.enableTo")}
                     ariaLabel={t("skillsPage.bulk.enableToAria", {
@@ -1483,9 +1707,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                     size="compact"
                     className="px-2 text-danger-text hover:text-danger-text"
                     disabled={controlsDisabled}
-                    onClick={() =>
-                      setConfirm({ kind: "uninstall", ids: [...selected] })
-                    }
+                    onClick={() => askUninstall([...selected])}
                   >
                     {t("skillsPage.bulk.uninstall")}
                   </Button>
@@ -1493,56 +1715,25 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                     type="button"
                     variant="quiet"
                     size="compact"
-                    className="px-2 text-fg-2"
+                    className="shrink-0 px-2 text-fg-2"
                     onClick={() => setSelected(new Set())}
                   >
                     {t("common.cancel")}
                   </Button>
                 </div>
-              ) : (
-                <HoverTip
-                  content={
-                    lastCheckedText
-                      ? t("skillsPage.lastChecked", {
-                          when: lastCheckedText,
-                        })
-                      : undefined
-                  }
+              ) : nUpdates > 0 && !isCheckingUpdates ? (
+                <Button
+                  type="button"
+                  variant="neutral"
+                  size="regular"
+                  className="shrink-0"
+                  disabled={controlsDisabled}
+                  onClick={() => setConfirm({ kind: "updateAll" })}
                 >
-                  {/* 已知有更新时这颗按钮就是「全部更新」；想重新检查走「⋯」菜单 */}
-                  {nUpdates > 0 && !isCheckingUpdates ? (
-                    <Button
-                      type="button"
-                      variant="neutral"
-                      size="regular"
-                      className="shrink-0"
-                      disabled={controlsDisabled}
-                      onClick={() => setConfirm({ kind: "updateAll" })}
-                    >
-                      <ArrowUpCircle className="h-4 w-4" strokeWidth={2} />
-                      {t("skillsPage.updateAllCount", { count: nUpdates })}
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="quiet"
-                      size="regular"
-                      className="shrink-0"
-                      disabled={controlsDisabled}
-                      onClick={() => void handleCheckUpdates()}
-                    >
-                      {isCheckingUpdates ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-4 w-4" strokeWidth={2} />
-                      )}
-                      {isCheckingUpdates
-                        ? t("skills.checkingUpdates")
-                        : t("skills.checkUpdates")}
-                    </Button>
-                  )}
-                </HoverTip>
-              )}
+                  <ArrowUpCircle className="h-4 w-4" strokeWidth={2} />
+                  {t("skillsPage.updateAllCount", { count: nUpdates })}
+                </Button>
+              ) : null}
             </div>
           )}
 
@@ -1574,6 +1765,33 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                 dismissLabel={t("skillsPage.banner.close")}
               >
                 {t("skillsPage.repoFail.updatesBody")}
+              </Notice>
+            )}
+            {showMissingBanner && (
+              <Notice
+                tone="warning"
+                title={t("skillsPage.missing.title", { count: nMissing })}
+                actions={
+                  <Button
+                    type="button"
+                    variant="neutral"
+                    size="compact"
+                    disabled={controlsDisabled}
+                    onClick={() => {
+                      if (writeLockRef.current || interactionBlocked) return;
+                      setConfirm({
+                        kind: "removeMissing",
+                        ids: missingSkills.map((skill) => skill.id),
+                      });
+                    }}
+                  >
+                    {t("skillsPage.missing.review")}
+                  </Button>
+                }
+                onDismiss={() => setDismissedMissing(nMissing)}
+                dismissLabel={t("skillsPage.banner.close")}
+              >
+                {t("skillsPage.missing.body")}
               </Notice>
             )}
             {showUnmanagedBanner && (
@@ -1631,7 +1849,19 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                 count: uninstallTargets.length,
               })
         }
-        body={t("skillsPage.confirm.uninstallBody", { path: BACKUP_DIR })}
+        body={
+          <>
+            {t("skillsPage.confirm.uninstallBody", { path: BACKUP_DIR })}
+            {nUninstallMissing > 0 && (
+              <>
+                {" "}
+                {t("skillsPage.missing.uninstallNote", {
+                  count: nUninstallMissing,
+                })}
+              </>
+            )}
+          </>
+        }
         confirmLabel={
           uninstallTargets.length === 1
             ? t("skills.uninstall")
@@ -1642,6 +1872,41 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         pending={writePending}
         onConfirm={() =>
           confirm?.kind === "uninstall" && void uninstallIds(confirm.ids)
+        }
+        onCancel={() => setConfirm(null)}
+      />
+
+      <V7ConfirmDialog
+        open={confirm?.kind === "removeMissing"}
+        title={
+          removeMissingTargets.length === 1
+            ? t("skillsPage.missing.confirmTitleOne", {
+                name: removeMissingTargets[0].name,
+              })
+            : t("skillsPage.missing.confirmTitle", {
+                count: removeMissingTargets.length,
+              })
+        }
+        body={t("skillsPage.missing.confirmBody")}
+        details={
+          <ul
+            aria-label={t("skillsPage.missing.listAria")}
+            className="max-h-60 divide-y divide-border overflow-y-auto rounded-control border border-border"
+          >
+            {removeMissingTargets.map((skill) => (
+              <li
+                key={skill.id}
+                className="truncate px-3 py-2 text-body font-medium text-fg-1"
+              >
+                {skill.name}
+              </li>
+            ))}
+          </ul>
+        }
+        confirmLabel={t("skillsPage.missing.confirmButton")}
+        pending={writePending}
+        onConfirm={() =>
+          confirm?.kind === "removeMissing" && void removeMissing(confirm.ids)
         }
         onCancel={() => setConfirm(null)}
       />
@@ -1770,6 +2035,8 @@ interface InstalledRowProps {
   disabled: boolean;
   sourceText: string;
   onPick: (checked: boolean) => void;
+  /** 主副本已经不在，只剩记录 */
+  missing: boolean;
   onCell: (app: AppId) => void;
   onOpenSource: () => void;
   onFixSync: () => void;
@@ -1786,6 +2053,7 @@ function InstalledRow({
   appIds,
   checked,
   hasUpdate,
+  missing,
   isUpdating,
   highlighted,
   onHighlightDone,
@@ -1803,7 +2071,7 @@ function InstalledRow({
   onUninstall,
 }: InstalledRowProps) {
   const { t } = useTranslation();
-  const enabled = SKILLS_APP_IDS.some((app) => skill.apps[app]);
+  const enabled = APP_IDS_WITH.skills.some((app) => skill.apps[app]);
   const failedApp = appIds.find((app) => fails[failKey(skill.id, app)]);
   const failure = failedApp ? fails[failKey(skill.id, failedApp)] : undefined;
   const failId = `sk-fail-${skill.id}`;
@@ -1888,6 +2156,9 @@ function InstalledRow({
                   {t("skills.updateAvailable")}
                 </button>
               </HoverTip>
+            )}
+            {missing && (
+              <NeutralBadge>{t("skillsPage.missing.badge")}</NeutralBadge>
             )}
             {!enabled && <NeutralBadge>{t("mcpPage.notEnabled")}</NeutralBadge>}
           </div>
@@ -1989,23 +2260,46 @@ function InstalledRow({
   );
 }
 
-// ─── 列头左侧的筛选按钮 ──────────────────────────────────────────────────
-function FilterMenu({
-  label,
-  active,
-  items,
-}: {
+// ─── 统一筛选菜单（合并状态与来源，平时保持工具栏安静） ──────────────────
+interface FilterOption {
+  key: string;
   label: string;
+  checked: boolean;
+  onSelect: () => void;
+  count?: number;
+  mono?: boolean;
+}
+
+function InstalledFilterMenu({
+  active,
+  statusItems,
+  sourceItems,
+}: {
   active: boolean;
-  items: Array<{
-    key: string;
-    label: string;
-    checked: boolean;
-    onSelect: () => void;
-    count?: number;
-    mono?: boolean;
-  }>;
+  statusItems: FilterOption[];
+  sourceItems: FilterOption[];
 }) {
+  const { t } = useTranslation();
+  const renderItem = (item: FilterOption) => (
+    <DropdownMenuItem key={item.key} onSelect={item.onSelect}>
+      <span className="flex w-4 shrink-0 justify-center">
+        {item.checked && <Check className="h-3.5 w-3.5" strokeWidth={2} />}
+      </span>
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          item.mono && "font-mono text-caption",
+        )}
+      >
+        {item.label}
+      </span>
+      {item.count !== undefined && (
+        <span className="shrink-0 text-caption tabular-nums text-fg-3">
+          {item.count}
+        </span>
+      )}
+    </DropdownMenuItem>
+  );
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -2014,40 +2308,27 @@ function FilterMenu({
           variant="quiet"
           size="compact"
           className={cn(
-            "shrink-0 pe-1.5 ps-2.5",
-            active ? "text-fg-1" : "text-fg-2",
+            "shrink-0 px-2.5",
+            active ? "bg-subtle text-fg-1" : "text-fg-2",
           )}
         >
-          <span className="max-w-[180px] truncate">{label}</span>
-          <ChevronDown className="h-3.5 w-3.5" strokeWidth={2} />
+          <ListFilter className="h-3.5 w-3.5" strokeWidth={2} />
+          {t("skillsPage.filter.button")}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="min-w-[210px] max-w-[280px]"
+        className="min-w-[220px] max-w-[280px]"
       >
-        {items.map((item) => (
-          <DropdownMenuItem key={item.key} onSelect={item.onSelect}>
-            <span className="flex w-4 shrink-0 justify-center">
-              {item.checked && (
-                <Check className="h-3.5 w-3.5" strokeWidth={2} />
-              )}
-            </span>
-            <span
-              className={cn(
-                "min-w-0 flex-1 truncate",
-                item.mono && "font-mono text-caption",
-              )}
-            >
-              {item.label}
-            </span>
-            {item.count !== undefined && (
-              <span className="shrink-0 text-caption tabular-nums text-fg-3">
-                {item.count}
-              </span>
-            )}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuLabel className="text-caption font-medium text-fg-3">
+          {t("skillsPage.filter.statusHeading")}
+        </DropdownMenuLabel>
+        {statusItems.map(renderItem)}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-caption font-medium text-fg-3">
+          {t("skillsPage.filter.sourceHeading")}
+        </DropdownMenuLabel>
+        {sourceItems.map(renderItem)}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -2103,6 +2384,8 @@ function RepoManagerContainer({ onClose }: { onClose: () => void }) {
   const { data: discoverable = [] } = useDiscoverableSkills();
   const { data: failures = [] } = useDiscoverableSkillsFailures();
   const { addRepo, removeRepo, setRepoEnabled } = useSkillRepoActions();
+  const { data: repoTokens } = useSkillRepoTokens();
+  const { setToken, deleteToken } = useSkillRepoTokenActions();
   return (
     <RepoManagerPanel
       repos={repos}
@@ -2111,6 +2394,12 @@ function RepoManagerContainer({ onClose }: { onClose: () => void }) {
       onAdd={addRepo}
       onRemove={removeRepo}
       onToggle={setRepoEnabled}
+      tokens={{
+        hosts: repoTokens?.hosts ?? [],
+        secureStorage: repoTokens?.secureStorage ?? true,
+        onSave: setToken,
+        onRemove: deleteToken,
+      }}
       onClose={onClose}
     />
   );

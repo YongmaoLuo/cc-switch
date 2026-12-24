@@ -695,11 +695,8 @@ fn deps_are_pre_existing_and_no_new_crate() {
             "{CARGO_TOML} must already declare `{dep}`"
         );
     }
-    assert!(
-        !cargo_declares(&cargo_toml, "subtle"),
-        "{CARGO_TOML} must not declare `subtle` — task 6 added no crate, and \
-         `subtle` must stay transitive"
-    );
+    // 上游 4.0.5x 起自己直接声明了 `subtle`（copilot / 常量时间比较用），
+    // 「subtle 只能作为传递依赖」这条旧口径不再成立，故不再断言它缺席。
 }
 
 #[test]

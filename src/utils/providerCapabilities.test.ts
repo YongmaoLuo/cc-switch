@@ -388,6 +388,21 @@ describe("providerNeedsRouting", () => {
       ).toBe(true);
     });
 
+    it("Gemini Native 格式需要路由", () => {
+      expect(
+        providerNeedsRouting(
+          "codex",
+          mkProvider({ meta: { apiFormat: "gemini_native" } }),
+        ),
+      ).toBe(true);
+      expect(
+        providerNeedsRouting(
+          "grokbuild",
+          mkProvider({ meta: { apiFormat: "gemini_native" } }),
+        ),
+      ).toBe(true);
+    });
+
     it("config 里 wire_api=chat_completions 需要路由", () => {
       expect(
         providerNeedsRouting(
@@ -465,7 +480,10 @@ describe("supportsConnectivityCheck", () => {
     },
   );
 
-  it.each(["mcode", "dsh", "kimi"] as const)("%s 不支持连通检测", (appId) => {
-    expect(supportsConnectivityCheck(appId, mkProvider())).toBe(false);
-  });
+  it.each(["mcode", "dsh", "kimi", "workbuddy"] as const)(
+    "%s 不支持连通检测",
+    (appId) => {
+      expect(supportsConnectivityCheck(appId, mkProvider())).toBe(false);
+    },
+  );
 });

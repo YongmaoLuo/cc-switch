@@ -13,9 +13,16 @@ import "./msw/tauriMocks";
 // `language:zh` 上等了 1404ms 就判失败，而它单独跑永远是毫秒级。5s 与
 // vitest.config.ts 里的 testTimeout 是同一个理由的两处旋钮。
 configure({ asyncUtilTimeout: 5000 });
+// A request without a handler fails the test that made it, instead of only
+// logging while the component quietly takes its error path.
+const unhandledRequests: string[] = [];
 
 beforeAll(async () => {
-  server.listen({ onUnhandledRequest: "warn" });
+  server.listen({
+    onUnhandledRequest: (request) => {
+      unhandledRequests.push(`${request.method} ${request.url}`);
+    },
+  });
   await i18n.use(initReactI18next).init({
     lng: "zh",
     fallbackLng: "zh",
@@ -42,6 +49,12 @@ afterEach(() => {
   resetProviderState();
   server.resetHandlers();
   vi.clearAllMocks();
+  const unhandled = unhandledRequests.splice(0);
+  if (unhandled.length > 0) {
+    throw new Error(
+      `Requests without an MSW handler (add one to tests/msw/handlers.ts or server.use it in the test):\n${unhandled.join("\n")}`,
+    );
+  }
 });
 
 afterAll(() => {

@@ -576,40 +576,37 @@ impl RemoteState {
                 }
             };
 
-            match bound {
-                Some(listener) => {
-                    // 端口 0 时内核会分配真实端口，必须以 listener 实际绑定的
-                    // 地址对外报 URL，否则会把 ":0" 泄漏给调用方。
-                    let bound = listener.local_addr().unwrap_or(addr);
-                    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+            if let Some(listener) = bound {
+                // 端口 0 时内核会分配真实端口，必须以 listener 实际绑定的
+                // 地址对外报 URL，否则会把 ":0" 泄漏给调用方。
+                let bound = listener.local_addr().unwrap_or(addr);
+                let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
 
-                    let app_clone = app.clone();
-                    let handle = tokio::spawn(async move {
-                        // `into_make_service_with_connect_info`：配对限流按来源
-                        // peer IP 计，缺了它 handler 拿不到 `ConnectInfo`。
-                        let serve = axum::serve(
-                            listener,
-                            app_clone.into_make_service_with_connect_info::<SocketAddr>(),
-                        );
-                        let graceful = serve.with_graceful_shutdown(async move {
-                            let _ = shutdown_rx.await;
-                        });
-                        if let Err(e) = graceful.await {
-                            log::warn!("[Remote] Server error on {addr}: {e}");
-                        }
-                    });
-
-                    listeners.insert(
-                        addr,
-                        ListenerEntry {
-                            shutdown_tx,
-                            handle,
-                        },
+                let app_clone = app.clone();
+                let handle = tokio::spawn(async move {
+                    // `into_make_service_with_connect_info`：配对限流按来源
+                    // peer IP 计，缺了它 handler 拿不到 `ConnectInfo`。
+                    let serve = axum::serve(
+                        listener,
+                        app_clone.into_make_service_with_connect_info::<SocketAddr>(),
                     );
-                    started_urls.push(format!("http://{bound}"));
-                    log::info!("[Remote] Listening on {bound}");
-                }
-                None => {}
+                    let graceful = serve.with_graceful_shutdown(async move {
+                        let _ = shutdown_rx.await;
+                    });
+                    if let Err(e) = graceful.await {
+                        log::warn!("[Remote] Server error on {addr}: {e}");
+                    }
+                });
+
+                listeners.insert(
+                    addr,
+                    ListenerEntry {
+                        shutdown_tx,
+                        handle,
+                    },
+                );
+                started_urls.push(format!("http://{bound}"));
+                log::info!("[Remote] Listening on {bound}");
             }
         }
 
@@ -1188,7 +1185,8 @@ pub async fn broadcast_provider_switch(
     let name: String = app
         .try_state::<crate::store::AppState>()
         .and_then(|s| {
-            s.db.get_all_providers(app_type_str)
+            let app_type = app_type_str.parse::<crate::app_config::AppType>().ok()?;
+            s.db.get_all_providers(&app_type)
                 .ok()
                 .and_then(|map| map.get(provider_id).map(|p| p.name.clone()))
         })

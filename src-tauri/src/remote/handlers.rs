@@ -276,10 +276,7 @@ pub async fn switch_provider(
 
     // 故障转移开启时供应商由队列推进，手动切换会把队列的 P1 顶掉。拒绝必须
     // **零副作用**：不广播、不 notify、不刷新托盘 —— 否则 UI 会以为切换发生过。
-    let (_, auto_failover) = app_state
-        .inner()
-        .db
-        .get_proxy_flags_sync(REMOTE_APP.as_str());
+    let (_, auto_failover) = app_state.inner().db.get_proxy_flags_sync(&REMOTE_APP);
     if auto_failover {
         return remote_error(
             axum::http::StatusCode::OK,
@@ -802,7 +799,7 @@ pub async fn proxy_takeover(
             return remote_error(axum::http::StatusCode::OK, format!("无效的应用类型: {e}"));
         }
     };
-    if !app.has_route_mode() {
+    if !app.spec().route_mode {
         return remote_error(
             axum::http::StatusCode::OK,
             format!("{} 不支持本地路由", app.as_str()),
@@ -869,8 +866,17 @@ pub async fn proxy_failover(
     let app = &state.app_handle;
 
     // 强一致语义：开启故障转移后立即切到队列 P1（并确保队列非空）
+    let app_enum = match crate::app_config::AppType::from_str(&body.app_type) {
+        Ok(a) => a,
+        Err(_) => {
+            return remote_error(
+                axum::http::StatusCode::OK,
+                format!("无效的应用类型: {}", body.app_type),
+            );
+        }
+    };
     let p1_provider_id = if body.enabled {
-        let mut queue = match app_state.db.get_failover_queue(&body.app_type) {
+        let mut queue = match app_state.db.get_failover_queue(&app_enum) {
             Ok(q) => q,
             Err(e) => {
                 return remote_error(axum::http::StatusCode::OK, e);
@@ -878,16 +884,6 @@ pub async fn proxy_failover(
         };
 
         if queue.is_empty() {
-            let app_enum = match crate::app_config::AppType::from_str(&body.app_type) {
-                Ok(a) => a,
-                Err(_) => {
-                    return remote_error(
-                        axum::http::StatusCode::OK,
-                        format!("无效的应用类型: {}", body.app_type),
-                    );
-                }
-            };
-
             // 与桌面命令 `commands::failover::set_auto_failover_enabled` 同层：上游
             // 4.0.14 要求「读当前供应商」一律经 `mode::current::provider_for` 并说明
             // 用途（`mode::current` 那条源码门禁会拦下裸读）。故障转移队列的 P1 要
@@ -910,14 +906,11 @@ pub async fn proxy_failover(
                 );
             };
 
-            if let Err(e) = app_state
-                .db
-                .add_to_failover_queue(&body.app_type, &current_id)
-            {
+            if let Err(e) = app_state.db.add_to_failover_queue(&app_enum, &current_id) {
                 return remote_error(axum::http::StatusCode::OK, e);
             }
 
-            queue = match app_state.db.get_failover_queue(&body.app_type) {
+            queue = match app_state.db.get_failover_queue(&app_enum) {
                 Ok(q) => q,
                 Err(e) => {
                     return remote_error(axum::http::StatusCode::OK, e);
@@ -938,33 +931,18 @@ pub async fn proxy_failover(
         String::new()
     };
 
-    // 读取并更新 proxy_config
-    let mut config = match app_state.db.get_proxy_config_for_app(&body.app_type).await {
-        Ok(c) => c,
+    // 与桌面命令 set_auto_failover_enabled 同层：先持切换锁再切 P1，成功后才写入
+    // auto_failover_enabled，切不动（例如 Aggregation 模式）就不留下「开关开了但
+    // 目标没切」的脏状态。
+    let guard = match crate::mode::controller::lock_settled(app_state.inner(), &app_enum).await {
+        Ok(guard) => guard,
         Err(e) => {
-            return remote_error(axum::http::StatusCode::OK, e);
+            return remote_error(axum::http::StatusCode::OK, e.to_string());
         }
     };
-    config.auto_failover_enabled = body.enabled;
 
-    if let Err(e) = app_state.db.update_proxy_config_for_app(config).await {
-        return remote_error(axum::http::StatusCode::OK, e);
-    }
-
-    // 开启后立即切到 P1
     if body.enabled {
-        let app_enum = match crate::app_config::AppType::from_str(&body.app_type) {
-            Ok(a) => a,
-            Err(e) => {
-                return remote_error(axum::http::StatusCode::OK, format!("无效的应用类型: {e}"));
-            }
-        };
-
-        // 与桌面命令 `commands::failover::set_auto_failover_enabled` 同层：上游 4.0.14
-        // 用 `mode::controller::switch_route_for_failover` 取代了
-        // `ProxyService::switch_proxy_target`（后者已删）。故障转移不走聚合模式，
-        // 所以用带这个拒绝的入口，而不是通用的 `switch_route`。
-        if let Err(e) = crate::mode::controller::switch_route_for_failover(
+        if let Err(e) = crate::mode::controller::switch_route_for_failover_locked(
             app_state.inner(),
             &app_enum,
             &p1_provider_id,
@@ -973,8 +951,26 @@ pub async fn proxy_failover(
         {
             return remote_error(axum::http::StatusCode::OK, e);
         }
+    }
 
-        // 发射 provider-switched 事件
+    // 读取并更新 proxy_config
+    let mut config = match app_state.db.get_proxy_config_for_app(&app_enum).await {
+        Ok(c) => c,
+        Err(e) => {
+            return remote_error(axum::http::StatusCode::OK, e);
+        }
+    };
+    config.auto_failover_enabled = body.enabled;
+    // enabled 是模式的镜像，保持和模式一致
+    config.enabled = crate::mode::current::is_proxy(&app_enum);
+
+    if let Err(e) = app_state.db.update_proxy_config_for_app(config).await {
+        return remote_error(axum::http::StatusCode::OK, e);
+    }
+    drop(guard);
+
+    // 开启后发射 provider-switched 事件
+    if body.enabled {
         let event_data = serde_json::json!({
             "appType": body.app_type,
             "providerId": p1_provider_id,
@@ -1071,7 +1067,7 @@ pub async fn get_usage(AxumState(state): AxumState<Arc<RemoteState>>) -> impl In
     let mut results: Vec<ProviderUsageDto> = Vec::new();
 
     for app_type in AppType::all() {
-        let providers = match app_state.db.get_all_providers(app_type.as_str()) {
+        let providers = match app_state.db.get_all_providers(&app_type) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!(
@@ -1098,7 +1094,7 @@ pub async fn get_usage(AxumState(state): AxumState<Arc<RemoteState>>) -> impl In
             // Copilot provider 必须先有 OAuth 登录；未登录时静默跳过
             if template_type == "github_copilot" {
                 let auth = copilot_state.0.read().await;
-                if !auth.is_authenticated().await {
+                if auth.list_accounts().await.is_empty() {
                     log::debug!(
                         "[Remote] Skipping Copilot provider {}: not authenticated",
                         provider_id
@@ -1239,7 +1235,7 @@ pub async fn test_provider(
     // 命令层因此改用 `StreamCheckConfig::default()`，这里照搬。
     let config = crate::services::stream_check::StreamCheckConfig::default();
 
-    let providers = match app_state.db.get_all_providers(app_type.as_str()) {
+    let providers = match app_state.db.get_all_providers(&app_type) {
         Ok(p) => p,
         Err(e) => {
             return remote_error(axum::http::StatusCode::OK, e);
@@ -1386,6 +1382,7 @@ impl BindScopeResponse {
 ///
 /// `Protected` 路由的 `Allow` 出口一定会注入；拿不到说明装配层被改坏了 ——
 /// 此时**不能**退回一个默认身份（那会让任意请求都能充当某个会话），必须拒绝。
+#[allow(clippy::result_large_err)]
 fn session_identity(
     identity: Option<Extension<SessionIdentity>>,
 ) -> Result<SessionIdentity, axum::response::Response> {

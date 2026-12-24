@@ -154,7 +154,7 @@ describe("CodexFormFields sub-agent concurrency limit", () => {
 
 const rowModels = () =>
   screen
-    .getAllByPlaceholderText("例如: deepseek-v4-flash")
+    .getAllByPlaceholderText("例如: deepseek-flash")
     .map((input) => (input as HTMLInputElement).value);
 
 describe("CodexFormFields direct layout", () => {
@@ -231,14 +231,14 @@ describe("CodexFormFields help tips", () => {
       expect(screen.getByRole("button", { name })).toBeInTheDocument();
     }
     // Anthropic 格式的高级区自动展开：后果提示仍在页面上，说明在字段名后的「?」里。
-    for (const name of ["上游格式", "认证字段", "最大输出 tokens"]) {
+    for (const name of ["上游格式", "认证字段", "最大输出 Token"]) {
       expect(screen.getByRole("button", { name })).toBeInTheDocument();
     }
     expect(
       screen.getByText("不要超过模型或网关的真实输出上限，否则会返回 400。"),
     ).toBeVisible();
     expect(
-      screen.getByText("以下两项只在路由、聚合模式下生效。"),
+      screen.getByText("以下设置只在路由、聚合模式下生效。"),
     ).toBeVisible();
   });
 });

@@ -7,29 +7,6 @@ import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import type { PresetFamilyFields } from "./presetFamilies";
 
 /**
- * Marker field and source values that `hermes_config.rs::get_providers`
- * injects onto each settings payload. Kept in sync with the Rust constants
- * `PROVIDER_SOURCE_FIELD` / `PROVIDER_SOURCE_CUSTOM_LIST` / `PROVIDER_SOURCE_DICT`.
- */
-export const HERMES_PROVIDER_SOURCE_FIELD = "_cc_source";
-export const HERMES_PROVIDER_SOURCE_CUSTOM_LIST = "custom_providers";
-export const HERMES_PROVIDER_SOURCE_DICT = "providers_dict";
-
-/**
- * True when the provider was sourced from Hermes' v12+ `providers:` dict —
- * CC Switch renders those read-only and routes edits to Hermes Web UI.
- */
-export function isHermesReadOnlyProvider(settingsConfig: unknown): boolean {
-  if (!settingsConfig || typeof settingsConfig !== "object") {
-    return false;
-  }
-  const marker = (settingsConfig as Record<string, unknown>)[
-    HERMES_PROVIDER_SOURCE_FIELD
-  ];
-  return marker === HERMES_PROVIDER_SOURCE_DICT;
-}
-
-/**
  * A model entry under a Hermes custom_provider.
  *
  * Serialized to YAML as a dict keyed by `id`:
@@ -141,6 +118,137 @@ export interface HermesProviderSettingsConfig {
   [key: string]: unknown;
 }
 
+// Model lists that several presets share, each named after the first preset
+// that uses it. Every call builds fresh objects, so presets never share state.
+const kimiModels = (): HermesModel[] => [
+  {
+    id: "kimi-k3.1-pro",
+    name: "Kimi K3.1 Pro",
+    context_length: 1048576,
+  },
+  { id: "kimi-k3", name: "Kimi K3", context_length: 1048576 },
+];
+
+const packyCodeModels = (): HermesModel[] => [
+  {
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    context_length: 1000000,
+  },
+  {
+    id: "claude-sonnet-5-5",
+    name: "Claude Sonnet 5.5",
+    context_length: 1000000,
+  },
+  {
+    id: "claude-haiku-5-5",
+    name: "Claude Haiku 5.5",
+    context_length: 1000000,
+  },
+  {
+    id: "claude-fable-5-1",
+    name: "Claude Fable 5.1",
+    context_length: 1000000,
+  },
+];
+
+const apiNebulaModels = (): HermesModel[] => [
+  { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+  { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
+];
+
+const grooRouteProModels = (): HermesModel[] => [
+  {
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    context_length: 1000000,
+  },
+  {
+    id: "claude-sonnet-5-5",
+    name: "Claude Sonnet 5.5",
+    context_length: 1000000,
+  },
+];
+
+const claudeDashIdModels = (): HermesModel[] => [
+  {
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    context_length: 1000000,
+  },
+  {
+    id: "claude-sonnet-5-5",
+    name: "Claude Sonnet 5.5",
+    context_length: 1000000,
+  },
+  {
+    id: "claude-fable-5-1",
+    name: "Claude Fable 5.1",
+    context_length: 1000000,
+  },
+];
+
+const aiCodingModels = (): HermesModel[] => [
+  {
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    context_length: 1000000,
+  },
+  {
+    id: "claude-sonnet-5-5",
+    name: "Claude Sonnet 5.5",
+    context_length: 1000000,
+  },
+  {
+    id: "claude-haiku-5-5",
+    name: "Claude Haiku 5.5",
+    context_length: 1000000,
+  },
+];
+
+const subRouterModels = (): HermesModel[] => [
+  { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", context_length: 272000 },
+  { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
+];
+
+const volcengineAgentPlanModels = (): HermesModel[] => [
+  {
+    id: "ark-code-latest",
+    name: "Ark Code Latest",
+  },
+];
+
+const sudoCodeUsModels = (): HermesModel[] => [
+  { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+  { id: "gpt-6-sol", name: "GPT-6 Sol", context_length: 272000 },
+  { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
+];
+
+const zhipuGlmModels = (): HermesModel[] => [
+  { id: "glm-5.4", name: "GLM-5.4", context_length: 1048576 },
+  { id: "glm-5.3", name: "GLM-5.3" },
+  { id: "glm-5.3-flash", name: "GLM-5.3-Flash", context_length: 1048576 },
+];
+
+const qwenAiPlatformModels = (): HermesModel[] => [
+  { id: "qwen3.8-max", name: "Qwen3.8 Max", context_length: 983616 },
+  { id: "qwen3.8-flash", name: "Qwen3.8 Flash", context_length: 983616 },
+];
+
+const miniMaxPaygModels = (): HermesModel[] => [
+  { id: "MiniMax-M4", name: "MiniMax M4", supports_vision: true },
+  {
+    id: "MiniMax-M3.1-Flash",
+    name: "MiniMax M3.1 Flash",
+    supports_vision: true,
+  },
+];
+
+const miniMaxPlanModels = (): HermesModel[] => [
+  ...miniMaxPaygModels(),
+  { id: "DeepSeek-Flash", name: "DeepSeek Flash", supports_vision: true },
+];
+
 export const hermesProviderPresets: HermesProviderPreset[] = [
   {
     name: "TokenPlus",
@@ -179,21 +287,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.moonshot.cn/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        {
-          id: "kimi-k3.1-pro",
-          name: "Kimi K3.1 Pro",
-          context_length: 1048576,
-        },
-        { id: "kimi-k2.7-code", name: "Kimi K2.7 Code" },
-        { id: "kimi-k3", name: "Kimi K3", context_length: 1048576 },
-        {
-          id: "kimi-k2.7-code-highspeed",
-          name: "Kimi K2.7 Code HighSpeed",
-          context_length: 262144,
-        },
-        { id: "kimi-k2.6", name: "Kimi K2.6", context_length: 262144 },
-      ],
+      models: kimiModels(),
     },
     category: "cn_official",
     partnerPromotionKey: "kimi",
@@ -218,21 +312,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.moonshot.ai/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        {
-          id: "kimi-k3.1-pro",
-          name: "Kimi K3.1 Pro",
-          context_length: 1048576,
-        },
-        { id: "kimi-k2.7-code", name: "Kimi K2.7 Code" },
-        { id: "kimi-k3", name: "Kimi K3", context_length: 1048576 },
-        {
-          id: "kimi-k2.7-code-highspeed",
-          name: "Kimi K2.7 Code HighSpeed",
-          context_length: 262144,
-        },
-        { id: "kimi-k2.6", name: "Kimi K2.6", context_length: 262144 },
-      ],
+      models: kimiModels(),
     },
     category: "cn_official",
     partnerPromotionKey: "kimi",
@@ -288,35 +368,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
+    websiteUrl: "https://www.packyapi.net",
+    apiKeyUrl: "https://www.packyapi.net/register?aff=cc-switch",
     settingsConfig: {
       name: "packycode",
-      base_url: "https://www.packyapi.ai",
+      base_url: "https://www.packyapi.net",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -328,33 +387,30 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "APINebula",
-    websiteUrl: "https://apinebula.ai",
-    apiKeyUrl: "https://apinebula.ai/VjM74M",
+    websiteUrl: "https://apinebula.cc",
+    apiKeyUrl: "https://apinebula.cc/VjM74M",
     settingsConfig: {
       name: "apinebula",
-      base_url: "https://apinebula.ai/v1",
+      base_url: "https://apinebula.cc/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: apiNebulaModels(),
     },
     category: "third_party",
     isPartner: true,
     partnerPromotionKey: "apinebula",
     icon: "apinebula",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "apinebula" },
+      model: { default: "gpt-6.2-sol", provider: "apinebula" },
     },
   },
   {
     name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.ai",
-    apiKeyUrl: "https://www.aicodemirror.ai/register?invitecode=9915W3",
+    websiteUrl: "https://www.aicodemirror.net",
+    apiKeyUrl: "https://www.aicodemirror.net/register?invitecode=9915W3",
     settingsConfig: {
       name: "aicodemirror",
-      base_url: "https://api.aicodemirror.ai/api/claudecode",
+      base_url: "https://api.aicodemirror.net",
       api_key: "",
       api_mode: "anthropic_messages",
       models: [
@@ -411,6 +467,28 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     icon: "haoai",
   },
   {
+    name: "StringAI",
+    websiteUrl: "https://www.string.ink",
+    apiKeyUrl: "https://www.string.ink/register?ref=661AE533A60AF110",
+    settingsConfig: {
+      name: "stringai",
+      base_url: "https://www.string.ink/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: [
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+        { id: "gpt-6-astra", name: "GPT-6 Astra" },
+      ],
+    },
+    category: "aggregator",
+    isPartner: true,
+    partnerPromotionKey: "stringai",
+    icon: "stringai",
+    suggestedDefaults: {
+      model: { default: "gpt-6.2-sol", provider: "stringai" },
+    },
+  },
+  {
     name: "FennoAI",
     websiteUrl: "https://api.fenno.ai",
     apiKeyUrl:
@@ -420,47 +498,26 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.fenno.ai/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [{ id: "gpt-6.1-sol", name: "GPT-6.1 Sol" }],
+      models: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" }],
     },
     category: "aggregator",
     isPartner: true,
     partnerPromotionKey: "fenno",
     icon: "fenno",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "fenno" },
+      model: { default: "gpt-6.2-sol", provider: "fenno" },
     },
   },
   {
     name: "RunAPI",
-    websiteUrl: "https://runapi.host",
-    apiKeyUrl: "https://runapi.host/register?aff=iOKB",
+    websiteUrl: "https://runapi.site",
+    apiKeyUrl: "https://runapi.site/register?aff=iOKB",
     settingsConfig: {
       name: "runapi",
-      base_url: "https://runapi.host",
+      base_url: "https://runapi.site",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     isPartner: true,
@@ -478,6 +535,35 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
   },
   {
+    name: "ModelGo",
+    websiteUrl: "https://modelgo.ai",
+    apiKeyUrl:
+      "https://modelgo.ai/?utm_source=cc-switch&utm_medium=sponsorship&utm_content=app&campaign_id=cc-switch&ad_group_id=app",
+    // 文档 modelgo.ai/docs/agents：OpenAI 兼容入口 /v1，走 Chat Completions；型号见
+    // modelgo.ai/models（2026-12-16），未用真 Key 验证。窗口按中转口径封顶 272K
+    settingsConfig: {
+      name: "modelgo",
+      base_url: "https://api.modelgo.ai/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: [
+        ...subRouterModels(),
+        {
+          id: "deepseek-flash",
+          name: "DeepSeek V4.1 Flash",
+          context_length: 1000000,
+        },
+      ],
+    },
+    category: "aggregator",
+    isPartner: true,
+    partnerPromotionKey: "modelgo",
+    icon: "modelgo",
+    suggestedDefaults: {
+      model: { default: "gpt-6.2-sol", provider: "modelgo" },
+    },
+  },
+  {
     name: "OpenModel",
     websiteUrl: "https://www.openmodel.ai",
     apiKeyUrl: "https://www.openmodel.ai?ref=cc-switch",
@@ -486,28 +572,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.openmodel.ai",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -526,18 +591,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://grooroute.pro",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: grooRouteProModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -556,18 +610,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.buytoken.work",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: grooRouteProModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -576,41 +619,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     isPartner: true,
     partnerPromotionKey: "buytoken",
     icon: "buytoken",
-  },
-  {
-    name: "V-API",
-    websiteUrl: "https://gpt.ge",
-    apiKeyUrl: "https://gpt.ge/signup?aff=URNP",
-    settingsConfig: {
-      name: "vapi",
-      base_url: "https://api.gpt.ge",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
-    },
-    category: "aggregator",
-    suggestedDefaults: {
-      model: { default: "claude-opus-5-5", provider: "vapi" },
-    },
-    isPartner: true,
-    partnerPromotionKey: "vapi",
-    icon: "vapi",
   },
   {
     name: "TokenFactory",
@@ -685,6 +693,50 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
   },
   {
+    name: "SudoCode.chat",
+    family: "sudocode",
+    websiteUrl: "https://sudocode.chat",
+    apiKeyUrl: "https://links.sudocode.chat/cc-switch-app",
+    settingsConfig: {
+      name: "sudocode",
+      base_url: "https://api.sudocode.chat/v1",
+      api_key: "",
+      api_mode: "codex_responses",
+      models: [
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+        { id: "gpt-6-sol", name: "GPT-6 Sol", context_length: 272000 },
+        { id: "gpt-6-luna", name: "GPT-6 Luna", context_length: 272000 },
+        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
+      ],
+    },
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "sudocode",
+    icon: "sudocode",
+    suggestedDefaults: {
+      model: { default: "gpt-6.2-sol", provider: "sudocode" },
+    },
+  },
+  {
+    name: "SudoCode.us",
+    family: "sudocode",
+    websiteUrl: "https://sudocode.us",
+    apiKeyUrl: "https://sudocode.us",
+    settingsConfig: {
+      name: "sudocode_us",
+      base_url: "https://sudocode.us/v1",
+      api_key: "",
+      api_mode: "codex_responses",
+      models: sudoCodeUsModels(),
+    },
+    category: "third_party",
+    isPartner: true,
+    icon: "sudocode-us",
+    suggestedDefaults: {
+      model: { default: "gpt-6.2-sol", provider: "sudocode_us" },
+    },
+  },
+  {
     name: "AIGoCode",
     websiteUrl: "https://aigocode.net",
     apiKeyUrl: "https://aigocode.net/invite/CC-SWITCH",
@@ -693,28 +745,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.aigocode.dev",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -736,7 +767,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "chat_completions",
       models: [
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", context_length: 272000 },
         { id: "moonshotai/kimi-k3", name: "Kimi K3", context_length: 1048576 },
         { id: "z-ai/glm-5.3", name: "GLM-5.3", context_length: 1048576 },
         {
@@ -751,7 +782,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     partnerPromotionKey: "qiniu",
     icon: "qiniu",
     suggestedDefaults: {
-      model: { default: "gpt-6-astra", provider: "qiniu" },
+      model: { default: "gpt-6.2-sol", provider: "qiniu" },
     },
   },
   {
@@ -763,23 +794,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.aicoding.inc",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: aiCodingModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -799,17 +814,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://subrouter.ai/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", context_length: 272000 },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: subRouterModels(),
     },
     category: "aggregator",
     isPartner: true,
     partnerPromotionKey: "subrouter",
     icon: "subrouter",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "subrouter" },
+      model: { default: "gpt-6.2-sol", provider: "subrouter" },
     },
   },
   {
@@ -821,23 +833,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://open.ospreyai.cn",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: claudeDashIdModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -858,7 +854,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "chat_completions",
       models: [
-        { id: "openai/gpt-6.1-sol", name: "GPT-6.1 Sol" },
+        { id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol" },
         {
           id: "openai/gpt-6-astra",
           name: "GPT-6 Astra",
@@ -872,40 +868,19 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     partnerPromotionKey: "shengsuanyun",
     icon: "shengsuanyun",
     suggestedDefaults: {
-      model: { default: "openai/gpt-6.1-sol", provider: "shengsuanyun" },
+      model: { default: "openai/gpt-6.2-sol", provider: "shengsuanyun" },
     },
   },
   {
     name: "88API",
-    websiteUrl: "https://88api.ai",
-    apiKeyUrl: "https://88api.ai/sign-up?aff=HSGY",
+    websiteUrl: "https://88api.net",
+    apiKeyUrl: "https://88api.net/sign-up?aff=HSGY",
     settingsConfig: {
       name: "88api",
-      base_url: "https://api.88api.ai",
+      base_url: "https://api.88api.net",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     isPartner: true,
@@ -921,31 +896,10 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     apiKeyUrl: "https://apikey.fan/register?aff=CCSwitch",
     settingsConfig: {
       name: "apikeyfun",
-      base_url: "https://api.apikey.fan",
+      base_url: "https://ai.api.tm",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -957,35 +911,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "9527CODE",
-    websiteUrl: "https://9527.codes",
-    apiKeyUrl: "https://9527.codes/register?aff=e5zI",
+    websiteUrl: "https://9527code.fun/register?channel=ccs",
+    apiKeyUrl: "https://9527code.fun/register?channel=ccs",
     settingsConfig: {
       name: "9527code",
-      base_url: "https://9527.codes",
+      base_url: "https://9527code.fun",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     isPartner: true,
@@ -1004,15 +937,12 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://code0.ai/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: apiNebulaModels(),
     },
     category: "aggregator",
     icon: "code0",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "code0" },
+      model: { default: "gpt-6.2-sol", provider: "code0" },
     },
   },
   {
@@ -1026,7 +956,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "chat_completions",
       models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
         { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
         { id: "gpt-5.6-sol", name: "GPT-5.6 Sol" },
       ],
@@ -1036,7 +966,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     partnerPromotionKey: "teamorouter",
     icon: "teamorouter",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "teamorouter" },
+      model: { default: "gpt-6.2-sol", provider: "teamorouter" },
     },
   },
   {
@@ -1049,23 +979,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.teamorouter.com",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: claudeDashIdModels(),
     },
     category: "aggregator",
     isPartner: true,
@@ -1119,28 +1033,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://claudecn.top",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -1170,12 +1063,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://ark.cn-beijing.volces.com/api/plan",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "ark-code-latest",
-          name: "Ark Code Latest",
-        },
-      ],
+      models: volcengineAgentPlanModels(),
     },
     category: "cn_official",
     isPartner: true,
@@ -1202,12 +1090,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://ark.cn-beijing.volces.com/api/coding",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "ark-code-latest",
-          name: "Ark Code Latest",
-        },
-      ],
+      models: volcengineAgentPlanModels(),
     },
     category: "cn_official",
     isPartner: true,
@@ -1232,12 +1115,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://ark.ap-southeast.bytepluses.com/api/coding",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "ark-code-latest",
-          name: "Ark Code Latest",
-        },
-      ],
+      models: volcengineAgentPlanModels(),
     },
     category: "cn_official",
     isPartner: true,
@@ -1366,17 +1244,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.a6api.vip/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: apiNebulaModels(),
     },
     category: "aggregator",
     isPartner: true,
     partnerPromotionKey: "a6api",
     icon: "a6api",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "a6api" },
+      model: { default: "gpt-6.2-sol", provider: "a6api" },
     },
   },
   {
@@ -1393,7 +1268,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "chat_completions",
       models: [
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", context_length: 272000 },
         { id: "kimi-k3", name: "Kimi K3", context_length: 1048576 },
         { id: "glm-5.3", name: "GLM-5.3", context_length: 1000000 },
         {
@@ -1411,7 +1286,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     icon: "ucloud",
     iconColor: "#000000",
     suggestedDefaults: {
-      model: { default: "gpt-6-astra", provider: "compshare" },
+      model: { default: "gpt-6.2-sol", provider: "compshare" },
     },
   },
   {
@@ -1427,7 +1302,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://cp.compshare.cn/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [{ id: "gpt-5.6-sol", name: "GPT-5.6 Sol" }],
+      models: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" }],
     },
     category: "aggregator",
     isPartner: true,
@@ -1435,7 +1310,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     icon: "ucloud",
     iconColor: "#000000",
     suggestedDefaults: {
-      model: { default: "gpt-5.6-sol", provider: "compshare_coding" },
+      model: { default: "gpt-6.2-sol", provider: "compshare_coding" },
     },
   },
   {
@@ -1448,15 +1323,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "chat_completions",
       models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", context_length: 272000 },
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", context_length: 272000 },
       ],
     },
     category: "aggregator",
     isPartner: true,
-    partnerPromotionKey: "ccsub",
     icon: "ccsub",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "ccsub" },
+      model: { default: "gpt-6.2-sol", provider: "ccsub" },
     },
   },
   {
@@ -1468,23 +1342,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://node-hk.sssaicodeapi.com/api",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: aiCodingModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -1504,23 +1362,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://soleapi.com",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: aiCodingModels(),
     },
     category: "aggregator",
     isPartner: true,
@@ -1539,28 +1381,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://www.micuapi.ai",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -1580,27 +1401,9 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://www.rightapi.ai/claude",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: aiCodingModels(),
     },
     category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "rightcode",
     icon: "rc",
     iconColor: "#E96B2C",
     suggestedDefaults: {
@@ -1616,23 +1419,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.cubence.com",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: aiCodingModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -1652,28 +1439,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://cn.crazyrouter.com",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "third_party",
     isPartner: true,
@@ -1693,64 +1459,13 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://www.dmxapi.cn/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [{ id: "gpt-6.1-sol", name: "GPT-6.1 Sol" }],
+      models: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" }],
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "dmxapi",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "dmxapi" },
+      model: { default: "gpt-6.2-sol", provider: "dmxapi" },
     },
     icon: "dmxapi",
-  },
-  {
-    name: "SudoCode.chat",
-    family: "sudocode",
-    websiteUrl: "https://sudocode.chat",
-    apiKeyUrl:
-      "https://sudocode.chat/sign-up?aff=CC-SWITCH&utm_source=cc-switch&utm_medium=sponsor&utm_campaign=ccswitch",
-    settingsConfig: {
-      name: "sudocode",
-      base_url: "https://api.sudocode.chat/v1",
-      api_key: "",
-      api_mode: "codex_responses",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-sol", name: "GPT-6 Sol", context_length: 272000 },
-        { id: "gpt-6-luna", name: "GPT-6 Luna", context_length: 272000 },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "sudocode",
-    icon: "sudocode",
-    suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "sudocode" },
-    },
-  },
-  {
-    name: "SudoCode.us",
-    family: "sudocode",
-    websiteUrl: "https://sudocode.us",
-    apiKeyUrl: "https://sudocode.us",
-    settingsConfig: {
-      name: "sudocode_us",
-      base_url: "https://sudocode.us/v1",
-      api_key: "",
-      api_mode: "codex_responses",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-sol", name: "GPT-6 Sol", context_length: 272000 },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
-    },
-    category: "third_party",
-    isPartner: true,
-    icon: "sudocode-us",
-    suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "sudocode_us" },
-    },
   },
   {
     name: "XycAi",
@@ -1761,17 +1476,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://apicdn.xycai.us/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: apiNebulaModels(),
     },
     category: "aggregator",
     isPartner: true,
     partnerPromotionKey: "xycai",
     icon: "xycai",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "xycai" },
+      model: { default: "gpt-6.2-sol", provider: "xycai" },
     },
   },
   {
@@ -1786,14 +1498,11 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://modelflare.dev/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", context_length: 272000 },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: subRouterModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "modelflare" },
+      model: { default: "gpt-6.2-sol", provider: "modelflare" },
     },
     isPartner: true,
     partnerPromotionKey: "modelflare",
@@ -1811,14 +1520,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "codex_responses",
       models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", context_length: 272000 },
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", context_length: 272000 },
         { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
         { id: "gpt-6-luna", name: "GPT-6 Luna", context_length: 272000 },
       ],
     },
     category: "aggregator",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "alltokens" },
+      model: { default: "gpt-6.2-sol", provider: "alltokens" },
     },
     isPartner: true,
     partnerPromotionKey: "alltokens",
@@ -1836,18 +1545,57 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://alltokens.si/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", context_length: 272000 },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: subRouterModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "alltokens_si" },
+      model: { default: "gpt-6.2-sol", provider: "alltokens_si" },
     },
     isPartner: true,
     partnerPromotionKey: "alltokens_si",
     icon: "alltokens-si",
+  },
+  {
+    name: "APIONE",
+    websiteUrl: "https://apione.ai",
+    apiKeyUrl: "https://apione.ai/zh?source=ccswitch",
+    settingsConfig: {
+      name: "apione",
+      // 文档 apione.ai/docs/guides/codex.md：base_url=https://api.apione.ai/v1、wire_api=responses；
+      // gpt-6.2-sol 见模型广场 apione.ai/zh/models（2026-11-28），/v1/models 要 Key，未用真 Key 验证
+      base_url: "https://api.apione.ai/v1",
+      api_key: "",
+      api_mode: "codex_responses",
+      models: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" }],
+    },
+    category: "aggregator",
+    suggestedDefaults: {
+      model: { default: "gpt-6.2-sol", provider: "apione" },
+    },
+    isPartner: true,
+    partnerPromotionKey: "apione",
+    icon: "apione",
+  },
+  {
+    name: "FastAIToken",
+    websiteUrl: "https://www.fastaitoken.com",
+    apiKeyUrl: "https://www.fastaitoken.com/register?promo=CC-SWITCH&utm=ccs",
+    settingsConfig: {
+      name: "fastaitoken",
+      // Sub2API 网关：Key 绑定分组，GPT 要用 OpenAI 分组的 Key（docs.fastaitoken.com/docs/api-manual）；
+      // gpt-6.2-sol 见模型广场接口 /api/v1/model-plaza（2026-12-07），未用真 Key 验证
+      base_url: "https://www.fastaitoken.com/v1",
+      api_key: "",
+      api_mode: "codex_responses",
+      models: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" }],
+    },
+    category: "aggregator",
+    suggestedDefaults: {
+      model: { default: "gpt-6.2-sol", provider: "fastaitoken" },
+    },
+    isPartner: true,
+    partnerPromotionKey: "fastaitoken",
+    icon: "fastaitoken",
   },
   // ===== 非赞助商预设：应用内展示按显示名排序，此处文件顺序不影响展示 =====
   {
@@ -1860,28 +1608,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.tu-zi.com",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     icon: "tuzi",
@@ -1898,15 +1625,12 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.amux.ai/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: apiNebulaModels(),
     },
     category: "aggregator",
     icon: "amux",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "amux" },
+      model: { default: "gpt-6.2-sol", provider: "amux" },
     },
   },
   {
@@ -1981,8 +1705,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
           context_length: 1000000,
         },
         {
-          id: "openai/gpt-6.1-sol",
-          name: "GPT-6.1 Sol",
+          id: "openai/gpt-6.2-sol",
+          name: "GPT-6.2 Sol",
           context_length: 1050000,
         },
         {
@@ -2001,8 +1725,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
           context_length: 1050000,
         },
         {
-          id: "google/gemini-4-argon",
-          name: "Gemini 4 Argon",
+          id: "google/gemini-4-carbon",
+          name: "Gemini 4 Carbon",
           context_length: 1048576,
         },
       ],
@@ -2130,16 +1854,13 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://open.bigmodel.cn/api/coding/paas/v4",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "glm-5.3", name: "GLM-5.3" },
-        { id: "glm-5.3-flash", name: "GLM-5.3-Flash", context_length: 1048576 },
-      ],
+      models: zhipuGlmModels(),
     },
     category: "cn_official",
     icon: "zhipu",
     iconColor: "#0F62FE",
     suggestedDefaults: {
-      model: { default: "glm-5.3", provider: "zhipu_glm" },
+      model: { default: "glm-5.4", provider: "zhipu_glm" },
     },
   },
   {
@@ -2153,16 +1874,13 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.z.ai/api/coding/paas/v4",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "glm-5.3", name: "GLM-5.3" },
-        { id: "glm-5.3-flash", name: "GLM-5.3-Flash", context_length: 1048576 },
-      ],
+      models: zhipuGlmModels(),
     },
     category: "cn_official",
     icon: "zhipu",
     iconColor: "#0F62FE",
     suggestedDefaults: {
-      model: { default: "glm-5.3", provider: "zhipu_glm_en" },
+      model: { default: "glm-5.4", provider: "zhipu_glm_en" },
     },
   },
   {
@@ -2400,10 +2118,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://maas.qianwenaiapi.com/compatible-mode/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "qwen3.8-max", name: "Qwen3.8 Max", context_length: 983616 },
-        { id: "qwen3.8-flash", name: "Qwen3.8 Flash", context_length: 983616 },
-      ],
+      models: qwenAiPlatformModels(),
     },
     category: "cn_official",
     icon: "qianwenai",
@@ -2455,15 +2170,15 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "anthropic_messages",
       models: [
-        { id: "qwen3.8-max", name: "Qwen3.8 Max", context_length: 983616 },
-        { id: "qwen3.8-flash", name: "Qwen3.8 Flash", context_length: 983616 },
+        { id: "qwen4-max", name: "Qwen4 Max", context_length: 983616 },
+        ...qwenAiPlatformModels(),
       ],
     },
     category: "cn_official",
     icon: "qianwenai",
     iconColor: "#624AFF",
     suggestedDefaults: {
-      model: { default: "qwen3.8-max", provider: "qianwenai_token_plan" },
+      model: { default: "qwen4-max", provider: "qianwenai_token_plan" },
     },
   },
   // ===== QwenCloud（DashScope 国际站）=====
@@ -2535,6 +2250,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "anthropic_messages",
       models: [
+        { id: "qwen4-max", name: "Qwen4 Max", context_length: 983616 },
         { id: "qwen3.8-max", name: "Qwen3.8 Max", context_length: 983616 },
         { id: "qwen3.8-flash", name: "Qwen3.8 Flash", context_length: 983616 },
         { id: "qwen3.7-max", name: "Qwen3.7 Max", context_length: 1000000 },
@@ -2547,7 +2263,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     icon: "qwencloud",
     iconColor: "#6336E7",
     suggestedDefaults: {
-      model: { default: "qwen3.8-max", provider: "qwencloud_token_plan" },
+      model: { default: "qwen4-max", provider: "qwencloud_token_plan" },
     },
   },
   {
@@ -2560,16 +2276,17 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "chat_completions",
       models: [
+        // 第一项是启用后写进 Hermes 的默认模型
+        {
+          id: "step-5",
+          name: "Step 5",
+          context_length: 1000000,
+        },
         { id: "step-3.5-flash", name: "Step 3.5 Flash" },
         {
           id: "step-3.7-flash",
           name: "Step 3.7 Flash",
           context_length: 256000,
-        },
-        {
-          id: "step-5-preview",
-          name: "Step 5 Preview",
-          context_length: 1000000,
         },
       ],
     },
@@ -2577,7 +2294,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     icon: "stepfun",
     iconColor: "#005AFF",
     suggestedDefaults: {
-      model: { default: "step-3.5-flash", provider: "stepfun" },
+      model: { default: "step-5", provider: "stepfun" },
     },
   },
   {
@@ -2659,50 +2376,69 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.longcat.chat/openai/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [{ id: "LongCat-2.0", name: "LongCat 2.0" }],
+      models: [{ id: "LongCat-2.5", name: "LongCat 2.5" }],
     },
     category: "cn_official",
     icon: "longcat",
     iconColor: "#29E154",
     suggestedDefaults: {
-      model: { default: "LongCat-2.0", provider: "longcat" },
+      model: { default: "LongCat-2.5", provider: "longcat" },
+    },
+  },
+  {
+    name: "XingChenAGI",
+    websiteUrl: "https://www.teleai.com.cn",
+    apiKeyUrl:
+      "https://console.teleai.com.cn/model-service-web/system-management/api-key",
+    settingsConfig: {
+      name: "xingchenagi",
+      base_url: "https://api-maas.teleai.com.cn/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: [
+        {
+          id: "Xing4.1-Preview",
+          name: "Xing4.1-Preview",
+          context_length: 1024000,
+        },
+      ],
+    },
+    category: "cn_official",
+    icon: "xingchenagi",
+    suggestedDefaults: {
+      model: { default: "Xing4.1-Preview", provider: "xingchenagi" },
     },
   },
   {
     name: "MiniMax",
     family: "minimax",
+    planKey: "tokenPlan",
     regionKey: "cn",
     websiteUrl: "https://platform.minimax.cn",
     apiKeyUrl: "https://platform.minimax.cn/subscribe/token-plan",
-    // `minimax` / `minimax-cn` are Hermes built-ins that shadow custom_providers
+    // minimax / minimax-cn are Hermes built-ins that shadow custom_providers
     providerKey: "cc-switch-minimax",
     settingsConfig: {
       name: "cc-switch-minimax",
       base_url: "https://api.minimax.cn/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        {
-          id: "MiniMax-M3.1-Flash",
-          name: "MiniMax M3.1 Flash",
-          supports_vision: true,
-        },
-        { id: "MiniMax-M3", name: "MiniMax M3" },
-      ],
-      // M3.1 can't disable thinking; Hermes' title request sends reasoning_effort:none
-      title_generation_model: "MiniMax-M3",
+      models: miniMaxPlanModels(),
+      // Title generation uses the small model; DeepSeek-Flash accepts reasoning_effort none
+      title_generation_model: "DeepSeek-Flash",
     },
     category: "cn_official",
     theme: { backgroundColor: "#f64551", textColor: "#FFFFFF" },
     icon: "minimax",
     iconColor: "#FF6B6B",
     suggestedDefaults: {
-      model: { default: "MiniMax-M3.1-Flash", provider: "cc-switch-minimax" },
+      model: { default: "MiniMax-M4", provider: "cc-switch-minimax" },
     },
   },
   {
     name: "MiniMax en",
     family: "minimax",
+    planKey: "tokenPlan",
     regionKey: "intl",
     websiteUrl: "https://platform.minimax.io",
     apiKeyUrl: "https://platform.minimax.io/subscribe/coding-plan",
@@ -2712,16 +2448,9 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.minimax.io/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        {
-          id: "MiniMax-M3.1-Flash",
-          name: "MiniMax M3.1 Flash",
-          supports_vision: true,
-        },
-        { id: "MiniMax-M3", name: "MiniMax M3" },
-      ],
-      // M3.1 can't disable thinking; Hermes' title request sends reasoning_effort:none
-      title_generation_model: "MiniMax-M3",
+      models: miniMaxPlanModels(),
+      // Title generation uses the small model; DeepSeek-Flash accepts reasoning_effort none
+      title_generation_model: "DeepSeek-Flash",
     },
     category: "cn_official",
     theme: { backgroundColor: "#f64551", textColor: "#FFFFFF" },
@@ -2729,8 +2458,61 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     iconColor: "#FF6B6B",
     suggestedDefaults: {
       model: {
-        default: "MiniMax-M3.1-Flash",
+        default: "MiniMax-M4",
         provider: "cc-switch-minimax-en",
+      },
+    },
+  },
+  {
+    name: "MiniMax Pay-as-you-go",
+    family: "minimax",
+    planKey: "payg",
+    regionKey: "cn",
+    websiteUrl: "https://platform.minimax.cn",
+    apiKeyUrl:
+      "https://platform.minimax.cn/user-center/basic-information/interface-key",
+    providerKey: "cc-switch-minimax-payg",
+    settingsConfig: {
+      name: "cc-switch-minimax-payg",
+      base_url: "https://api.minimax.cn/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: miniMaxPaygModels(),
+      title_generation_model: "MiniMax-M3.1-Flash",
+    },
+    category: "cn_official",
+    theme: { backgroundColor: "#f64551", textColor: "#FFFFFF" },
+    icon: "minimax",
+    iconColor: "#FF6B6B",
+    suggestedDefaults: {
+      model: { default: "MiniMax-M4", provider: "cc-switch-minimax-payg" },
+    },
+  },
+  {
+    name: "MiniMax Pay-as-you-go en",
+    family: "minimax",
+    planKey: "payg",
+    regionKey: "intl",
+    websiteUrl: "https://platform.minimax.io",
+    apiKeyUrl:
+      "https://platform.minimax.io/user-center/basic-information/interface-key",
+    providerKey: "cc-switch-minimax-en-payg",
+    settingsConfig: {
+      name: "cc-switch-minimax-en-payg",
+      base_url: "https://api.minimax.io/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: miniMaxPaygModels(),
+      title_generation_model: "MiniMax-M3.1-Flash",
+    },
+    category: "cn_official",
+    theme: { backgroundColor: "#f64551", textColor: "#FFFFFF" },
+    icon: "minimax",
+    iconColor: "#FF6B6B",
+    suggestedDefaults: {
+      model: {
+        default: "MiniMax-M4",
+        provider: "cc-switch-minimax-en-payg",
       },
     },
   },
@@ -2760,16 +2542,13 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://aihubmix.com/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: apiNebulaModels(),
     },
     category: "aggregator",
     icon: "aihubmix",
     iconColor: "#006FFB",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "aihubmix" },
+      model: { default: "gpt-6.2-sol", provider: "aihubmix" },
     },
   },
   {
@@ -2814,28 +2593,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://e-flowcode.cc",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "third_party",
     icon: "eflowcode",
@@ -2854,14 +2612,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_key: "",
       api_mode: "chat_completions",
       models: [
-        { id: "openai/gpt-6.1-sol", name: "GPT-6.1 Sol" },
+        { id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol" },
         { id: "openai/gpt-6-luna", name: "GPT-6 Luna" },
       ],
     },
     category: "aggregator",
     suggestedDefaults: {
       model: {
-        default: "openai/gpt-6.1-sol",
+        default: "openai/gpt-6.2-sol",
         provider: "therouter",
       },
     },
@@ -3214,6 +2972,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "Vercel AI Gateway",
+    family: "vercel",
+    planKey: "payg",
     websiteUrl: "https://vercel.com/ai-gateway",
     apiKeyUrl:
       "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys",
@@ -3253,8 +3013,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
           context_length: 1050000,
         },
         {
-          id: "openai/gpt-6.1-sol",
-          name: "GPT-6.1 Sol",
+          id: "openai/gpt-6.2-sol",
+          name: "GPT-6.2 Sol",
           context_length: 1050000,
         },
         {
@@ -3268,8 +3028,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
           context_length: 1000000,
         },
         {
-          id: "google/gemini-4-argon",
-          name: "Gemini 4 Argon",
+          id: "google/gemini-4-carbon",
+          name: "Gemini 4 Carbon",
           context_length: 1000000,
         },
       ],
@@ -3281,6 +3041,45 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         default: "anthropic/claude-sonnet-5.5",
         provider: "vercel-ai-gateway",
       },
+    },
+  },
+  {
+    name: "Vercel Token Pass",
+    family: "vercel",
+    planKey: "tokenPass",
+    websiteUrl: "https://vercel.com/docs/ai-gateway/token-pass",
+    apiKeyUrl:
+      "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys",
+    settingsConfig: {
+      // 与按量付费版同一个端点和 Key。只列 Token Pass 包含的型号，其余型号会扣充值余额；
+      // 窗口取 GET https://ai-gateway.vercel.sh/v1/models。未经 Key 实测（2026-12-19）
+      name: "vercel-token-pass",
+      base_url: "https://ai-gateway.vercel.sh/coding-agent/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: [
+        { id: "zai/glm-5.3", name: "GLM-5.3", context_length: 1000000 },
+        {
+          id: "zai/glm-5.3-flash",
+          name: "GLM-5.3 Flash",
+          context_length: 1000000,
+        },
+        {
+          id: "moonshotai/kimi-k3.1-pro",
+          name: "Kimi K3.1 Pro",
+          context_length: 1000000,
+        },
+        {
+          id: "deepseek/deepseek-v4.1-flash",
+          name: "DeepSeek V4.1 Flash",
+          context_length: 1048576,
+        },
+      ],
+    },
+    category: "aggregator",
+    icon: "vercel",
+    suggestedDefaults: {
+      model: { default: "zai/glm-5.3", provider: "vercel-token-pass" },
     },
   },
   {
@@ -3653,8 +3452,14 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_mode: "chat_completions",
       models: [
         {
-          id: "openai/gpt-6.1-sol",
-          name: "GPT-6.1 Sol",
+          id: "openai/gpt-6.2-sol",
+          name: "GPT-6.2 Sol",
+          context_length: 1050000,
+        },
+        {
+          // 2026-12-11。API 窗口 1,050,000，与 Sol / Luna 相同。
+          id: "openai/gpt-6.3-astra",
+          name: "GPT-6.3 Astra",
           context_length: 1050000,
         },
         {
@@ -3672,7 +3477,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     category: "cloud_provider",
     icon: "cloudflare",
     suggestedDefaults: {
-      model: { default: "openai/gpt-6.1-sol", provider: "cloudflare" },
+      model: { default: "openai/gpt-6.2-sol", provider: "cloudflare" },
     },
   },
   {
@@ -3684,23 +3489,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://cc-api.pipellm.ai",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: aiCodingModels(),
     },
     category: "aggregator",
     icon: "pipellm",
@@ -3815,17 +3604,13 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.aicodewith.ai/v1",
       api_key: "",
       api_mode: "codex_responses",
-      models: [
-        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-        { id: "gpt-6-sol", name: "GPT-6 Sol", context_length: 272000 },
-        { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
-      ],
+      models: sudoCodeUsModels(),
     },
     category: "aggregator",
     icon: "aicodewith",
     iconColor: "#3A3B40",
     suggestedDefaults: {
-      model: { default: "gpt-6.1-sol", provider: "aicodewith" },
+      model: { default: "gpt-6.2-sol", provider: "aicodewith" },
     },
   },
   {
@@ -3837,28 +3622,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://ai.soruxgpt.com",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -3875,28 +3639,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.ikuncode.ai",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -3913,28 +3656,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://www.runtoken.ai",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -3951,28 +3673,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://botcf.com",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -3990,28 +3691,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://app.yylx.io",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -4028,28 +3708,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://tokenflux.com",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -4069,23 +3728,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       extra_headers: {
         "User-Agent": "claude-cli/2.1.161 (external, cli)",
       },
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-      ],
+      models: aiCodingModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
@@ -4102,33 +3745,66 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.aicoming.top",
       api_key: "",
       api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5-5",
-          name: "Claude Sonnet 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-5-5",
-          name: "Claude Haiku 5.5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-fable-5-1",
-          name: "Claude Fable 5.1",
-          context_length: 1000000,
-        },
-      ],
+      models: packyCodeModels(),
     },
     category: "aggregator",
     suggestedDefaults: {
       model: { default: "claude-opus-5-5", provider: "aicoming" },
     },
     icon: "aicoming",
+  },
+  {
+    name: "OpenKodo",
+    websiteUrl: "https://openkodo.ai",
+    apiKeyUrl: "https://openkodo.ai/dashboard/keys",
+    // 文档 openkodo.ai/docs/api：Chat Completions 走 /v1。只列 Lite 起每档套餐都含的
+    // 型号，窗口与最大输出取 api.openkodo.ai/api/public/models（2026-12-16），接口已用 Lite 真 Key 测过，客户端本身未测
+    settingsConfig: {
+      name: "openkodo",
+      base_url: "https://api.openkodo.ai/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: [
+        {
+          id: "deepseek-v4.1-flash-1214",
+          name: "DeepSeek V4.1 Flash",
+          context_length: 1000000,
+        },
+        { id: "glm-5.3", name: "GLM-5.3", context_length: 1000000 },
+        { id: "glm-5.3-flash", name: "GLM-5.3 Flash", context_length: 1000000 },
+      ],
+    },
+    category: "third_party",
+    icon: "openkodo",
+    suggestedDefaults: {
+      model: { default: "deepseek-v4.1-flash-1214", provider: "openkodo" },
+    },
+  },
+  {
+    name: "OpenDesign",
+    websiteUrl: "https://open-design.ai",
+    apiKeyUrl: "https://open-design.ai/cloud/api-keys",
+    // 型号页 router.open-design.ai/models/<型号>：Chat Completions 走 /v1。只列最低档 Go 就含的
+    // 型号，窗口与最大输出取自型号页（2026-12-18），未经 Key 实测
+    settingsConfig: {
+      name: "opendesign",
+      base_url: "https://amr-link.open-design.ai/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: [
+        {
+          id: "deepseek-v4.1-flash",
+          name: "DeepSeek V4.1 Flash",
+          context_length: 1000000,
+        },
+        { id: "glm-5.3-flash", name: "GLM-5.3 Flash", context_length: 1000000 },
+        { id: "minimax-m4", name: "MiniMax M4", context_length: 1000000 },
+      ],
+    },
+    category: "third_party",
+    icon: "opendesign",
+    suggestedDefaults: {
+      model: { default: "deepseek-v4.1-flash", provider: "opendesign" },
+    },
   },
 ];

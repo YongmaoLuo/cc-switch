@@ -70,12 +70,9 @@ const BACKEND_JOB: &str = "backend";
 /// `non_pr_events_run_anyway`.
 const CHANGES_JOB: &str = "changes";
 
-/// The job that legitimately runs one pre-existing `#[ignore]`d case, because
-/// it needs a WSL2 UNC path no other runner provides.
-const WSL_JOB: &str = "backend-windows-wsl2";
-
-/// The one test that job exists for. Asserted present so "we stopped ignoring
-/// things" can never be achieved by quietly dropping the case.
+/// The one pre-existing `#[ignore]`d case that only a WSL2-backed runner can run.
+/// Asserted present so "we stopped ignoring things" can never be achieved by
+/// quietly dropping the case.
 const WSL_IGNORED_TEST: &str = "atomic_write_replaces_existing_wsl_unc_file";
 
 /// The integration-test files this round added. `no_new_test_file_uses_ignore_
@@ -552,12 +549,24 @@ fn ignore_detector_separates_code_from_prose() {
 ///
 /// 判据的原意是「默认测试套件必须由 CI 真跑，新增用例不许只活在某个额外命令里」，
 /// 不是把某个二进制钉死。上游 4.0.14 把 `backend` 换成了 nextest（每个用例一个进程
-/// + 超时），所以这里跟随上游的工具链放宽到 nextest —— **放宽的只有 runner，
+/// 并带超时），所以这里跟随上游的工具链放宽到 nextest —— **放宽的只有 runner，
 /// 没有放宽「必须不带收窄参数」那一半**（收窄仍由下面的 narrowing 断言把关）。
 fn runs_default_test_suite(runnable: &str) -> bool {
     const CARGO_TEST: &str = "cargo test --manifest-path src-tauri/Cargo.toml";
     const NEXTEST: &str = "cargo nextest run --manifest-path src-tauri/Cargo.toml";
     runnable.contains(CARGO_TEST) || runnable.contains(NEXTEST)
+}
+
+/// 真正的「默认全套」命令行：必须点名 crate，且不带任何收窄参数。
+///
+/// 上游 4.0.5x 把 WSL 的 `--ignored` 用例、mac 的 `--lib`/`--test '*'` 分片都并进
+/// 了同一个 `backend` job —— 按整段 job 文本找 `--ignored` 会把它们误判成收窄。
+/// 所以收窄判据落在**命令行**粒度：job 里必须存在一条不带收窄参数的默认套件命令。
+fn has_un_narrowed_default_suite(runnable: &str) -> bool {
+    const NARROWING: [&str; 4] = ["--ignored", "--test ", "-- --exact", "--skip"];
+    runnable
+        .lines()
+        .any(|line| runs_default_test_suite(line) && !NARROWING.iter().any(|n| line.contains(n)))
 }
 
 #[test]
@@ -571,20 +580,11 @@ fn rust_job_runs_default_cargo_test() {
         let runnable = strip_yaml_comments(&job);
 
         assert!(
-            runs_default_test_suite(&runnable),
+            has_un_narrowed_default_suite(&runnable),
             "{job_name} 必须跑不带过滤参数的默认测试套件（`cargo test` 或 \
-             `cargo nextest run`，都要点名 src-tauri/Cargo.toml）—— 本轮新增的用例全在它里面\n\
-             --- job ---\n{job}"
+             `cargo nextest run`，都要点名 src-tauri/Cargo.toml，且不带 --ignored/--test/--skip 等收窄）\
+             —— 本轮新增的用例全在它里面\n--- job ---\n{job}"
         );
-
-        for narrowing in ["--ignored", "--test ", "-- --exact", "--skip"] {
-            assert!(
-                !runnable.contains(narrowing),
-                "{job_name} 用了 `{narrowing}` 收窄了测试选择。被收窄掉的用例等于不存在：\
-                 新增用例必须由默认 `cargo test` 覆盖，而不是由某个额外命令覆盖\n\
-                 --- job ---\n{job}"
-            );
-        }
     }
 
     // `runs_default_test_suite` 的负控：判据必须能红。
@@ -622,15 +622,16 @@ fn rust_job_runs_default_cargo_test() {
     // 没有回退既有门禁：那一条 `#[ignore]` 是有理由的（要 WSL2 UNC 路径），
     // 专用 job 必须还在显式跑它。断言用例名在场，是为了防止「不再 ignore 了」
     // 这个假象靠删掉用例达成。
-    let wsl =
-        job_block(&yaml, WSL_JOB).unwrap_or_else(|| panic!("ci.yml 必须保留 `{WSL_JOB}` job"));
+    // 上游 4.0.5x 把 WSL2 用例从独立 job 并进 `backend` 的 Windows 矩阵里（同一个 job
+    // 内的 `Run Windows-to-WSL2 filesystem contract` 步骤），所以这里查整个 workflow。
+    let wsl = strip_yaml_comments(&yaml);
     assert!(
         wsl.contains(WSL_IGNORED_TEST),
-        "{WSL_JOB} 必须仍然点名 {WSL_IGNORED_TEST} —— 这条用例要 WSL2 UNC 路径，只能在这里跑"
+        "ci.yml 必须仍然点名 {WSL_IGNORED_TEST} —— 这条用例要 WSL2 UNC 路径，只能在这里跑"
     );
     assert!(
         wsl.contains("--ignored"),
-        "{WSL_JOB} 必须仍然显式带 `--ignored` 跑那一条预存用例；本轮的规则针对新增用例，\
+        "必须仍然显式带 `--ignored` 跑那一条预存用例；本轮的规则针对新增用例，\
          不是把既有门禁顺手拆掉"
     );
 
@@ -685,6 +686,11 @@ fn rust_job_runs_default_cargo_test() {
 fn non_pr_events_run_anyway(cond: &str, changes_job: &str, filter: &str) -> bool {
     cond.contains("github.event_name != 'pull_request'")
         || changes_job.contains(&format!("outputs.{filter} || 'true'"))
+        // 上游 4.0.5x 起的第三种写法：`changes` job 的 `steps.scope` 脚本文里用
+        // `nonPr = process.env.EVENT_NAME !== 'pull_request'` 把非 PR 事件的各改动面
+        // 直接算成 true，`backend` 等输出只是 `steps.scope.outputs.<area>` 的直出。
+        || (changes_job.contains("steps.scope.outputs")
+            && changes_job.contains("process.env.EVENT_NAME !== 'pull_request'"))
 }
 
 #[test]

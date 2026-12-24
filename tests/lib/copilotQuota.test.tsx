@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import type { TFunction } from "i18next";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { createTestQueryClient } from "../utils/testQueryClient";
 
 const copilotGetUsageForAccount = vi.hoisted(() => vi.fn());
 
@@ -32,9 +33,7 @@ const detail = (
 });
 
 function wrapper({ children }: { children: ReactNode }) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const client = createTestQueryClient();
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
@@ -216,6 +215,43 @@ describe("copilotQuotaRows", () => {
 
     expect(row.line.detail).toBe(
       'free · subscription.copilotCount {"remaining":"50","total":"50"}',
+    );
+  });
+
+  it("uses used and total counts in the hover detail when display is used", () => {
+    const rows = copilotQuotaRows(
+      t,
+      [
+        tier("premium", 20000, 19500),
+        tier("completions", 2000, 0),
+        tier("chat", 200, 200),
+      ],
+      { display: "used", locale: "en-US", plan: "Pro" },
+    );
+
+    expect(rows[0].line.detail).toBe(
+      'Pro · subscription.copilotCountUsed {"used":"500","total":"20,000"}',
+    );
+    expect(rows[1].line.detail).toBe(
+      'Pro · subscription.copilotCountUsed {"used":"2,000","total":"2,000"}',
+    );
+    expect(rows[2].line.detail).toBe(
+      'Pro · subscription.copilotCountUsed {"used":"0","total":"200"}',
+    );
+  });
+
+  it("clamps negative used counts to 0 and keeps overage counts in used mode", () => {
+    const rows = copilotQuotaRows(
+      t,
+      [tier("premium", 300, 320), tier("completions", 300, -50)],
+      { display: "used", locale: "en-US" },
+    );
+
+    expect(rows[0].line.detail).toBe(
+      'subscription.copilotCountUsed {"used":"0","total":"300"}',
+    );
+    expect(rows[1].line.detail).toBe(
+      'subscription.copilotCountUsed {"used":"350","total":"300"}',
     );
   });
 });

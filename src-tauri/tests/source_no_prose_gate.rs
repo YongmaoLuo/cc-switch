@@ -434,7 +434,7 @@ fn prose_lines(src: &str) -> Vec<Violation> {
 /// module header for why the stricter phrasing was rejected. The set is a
 /// superset of the minimum that covers all 244 files in `src/`, deliberately:
 /// a gate should fail on contamination, not on a spelling choice.
-const ITEM_HEADS: [&str; 19] = [
+const ITEM_HEADS: [&str; 23] = [
     "use ",
     "pub use ",
     "mod ",
@@ -443,9 +443,13 @@ const ITEM_HEADS: [&str; 19] = [
     "fn ",
     "pub fn ",
     "pub(crate) fn ",
+    "pub async fn ",
+    "pub(crate) async fn ",
     "async fn ",
     "unsafe fn ",
     "impl ",
+    "trait ",
+    "pub trait ",
     "struct ",
     "pub struct ",
     "enum ",

@@ -1283,7 +1283,7 @@ fn seed_headless_provider() -> String {
     );
     super::handlers::headless_app_state()
         .db
-        .save_provider("claude", &provider)
+        .save_provider(&crate::app_config::AppType::Claude, &provider)
         .unwrap_or_else(|e| {
             panic!("第 7 步前置：必须能在 headless AppState 里种下一条可切换的 provider：{e}")
         });
@@ -4606,7 +4606,7 @@ async fn remote_failover_toggle_broadcasts_changed_frame() {
     let provider_id = seed_headless_provider();
     super::handlers::headless_app_state()
         .db
-        .add_to_failover_queue("claude", &provider_id)
+        .add_to_failover_queue(&crate::app_config::AppType::Claude, &provider_id)
         .expect("种故障转移队列");
     crate::mode::state::update(&crate::live::engine::DeviceStore::for_device(), |state| {
         state.apps.entry("claude".to_string()).or_default().mode =
@@ -4632,7 +4632,6 @@ async fn remote_failover_toggle_broadcasts_changed_frame() {
     let mut buf = String::new();
 
     let toggle = |enabled: bool| {
-        let enabled = enabled;
         let url = h.url("/api/proxy/failover");
         let cookie = format!("{SESSION_COOKIE_NAME}={session_value}");
         async move {
@@ -4707,7 +4706,7 @@ async fn remote_switch_is_rejected_while_failover_enabled() {
     state
         .db
         .save_provider(
-            "claude",
+            &crate::app_config::AppType::Claude,
             &crate::provider::Provider::with_id(
                 current.clone(),
                 "E2E 当前供应商".to_string(),
@@ -4723,7 +4722,7 @@ async fn remote_switch_is_rejected_while_failover_enabled() {
         .expect("种当前供应商");
     state
         .db
-        .set_current_provider("claude", &current)
+        .set_current_provider(&crate::app_config::AppType::Claude, &current)
         .expect("落定当前供应商");
     // `get_effective_current_provider` 先读**进程内的 settings 缓存**，再回落到
     // 数据库：同进程里更早的切换用例已经把 claude 的指针设成了别家，只改数据库
@@ -4739,7 +4738,7 @@ async fn remote_switch_is_rejected_while_failover_enabled() {
     .expect("落定 settings 当前供应商");
     state
         .db
-        .set_proxy_flags_sync("claude", false, true)
+        .set_proxy_flags_sync(&crate::app_config::AppType::Claude, false, true)
         .expect("打开故障转移标记");
 
     let read_current = || {
@@ -4800,7 +4799,7 @@ async fn remote_switch_is_rejected_while_failover_enabled() {
     // 那会让同进程里下一次 `/api/switch`（比如主链路第 7 步）被同一条守卫拒掉。
     state
         .db
-        .set_proxy_flags_sync("claude", false, false)
+        .set_proxy_flags_sync(&crate::app_config::AppType::Claude, false, false)
         .expect("复位故障转移标记");
     crate::settings::set_current_provider(
         &crate::app_config::AppType::Claude,
@@ -4978,7 +4977,7 @@ mod tests {
 
         app_state
             .db
-            .save_provider("claude", &provider)
+            .save_provider(&crate::app_config::AppType::Claude, &provider)
             .expect("headless 夹具 provider 必须能落进内存库");
     }
 

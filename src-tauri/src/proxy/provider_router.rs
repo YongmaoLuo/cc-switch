@@ -6,20 +6,43 @@ use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
-use crate::proxy::circuit_breaker::{
-    AllowRequestResult, CircuitBreaker, CircuitBreakerConfig, HalfOpenPermitGuard,
-};
+use crate::proxy::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, HalfOpenPermitGuard};
 use std::collections::HashMap;
-use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+/// 熔断器放行结果。占用了 HalfOpen 探测名额时带着 guard，drop 即归还名额。
+pub struct ProviderPermit {
+    pub allowed: bool,
+    pub used_half_open_permit: bool,
+    _guard: Option<HalfOpenPermitGuard>,
+}
 
 /// Codex Official requests carry the selected account's native Authorization
 /// header. Reusing that request against another account card would cross the
 /// account boundary, so these cards must never participate in provider retry.
-pub(crate) fn provider_supports_failover(app_type: &str, provider: &Provider) -> bool {
-    app_type != AppType::Codex.as_str()
-        || !crate::proxy::providers::is_codex_official_provider(provider)
+///
+/// Antigravity 的官方卡、没填 Key 或用了自定义 CA 的卡只能直连（`agy_direct::can_route`），
+/// 当不了路由，也就进不了队列。
+pub(crate) fn provider_supports_failover(app_type: &AppType, provider: &Provider) -> bool {
+    match app_type {
+        AppType::Codex => !crate::proxy::providers::is_codex_official_provider(provider),
+        AppType::Agy => crate::services::provider::agy_direct::can_route(provider),
+        _ => true,
+    }
+}
+
+/// 队列里的 `provider` 能不能接 `route`（路由那家）的请求。Antigravity 一个网关只讲一种协议
+/// （genai 或 OpenAI Chat，写在客户端的契约里），代理不转格式，协议不同的卡收到的请求体根本
+/// 不对，所以跳过。别的应用不受限。
+pub(crate) fn same_wire_protocol(
+    app_type: &AppType,
+    route: &Provider,
+    provider: &Provider,
+) -> bool {
+    use crate::live::project::agy::row_wire_protocol;
+    *app_type != AppType::Agy
+        || row_wire_protocol(&route.settings_config) == row_wire_protocol(&provider.settings_config)
 }
 
 /// 供应商路由器
@@ -39,18 +62,17 @@ impl ProviderRouter {
         }
     }
 
+    pub(crate) fn route_revision(&self, app_type: &AppType) -> u64 {
+        self.db.route_revision(app_type)
+    }
+
     /// 选择可用的供应商（支持故障转移）
     ///
     /// 返回按优先级排序的可用供应商列表：
     /// - 故障转移关闭时：仅返回当前供应商
     /// - 故障转移开启时：仅使用故障转移队列，按队列顺序依次尝试（P1 → P2 → ...）
-    pub async fn select_providers(&self, app_type: &str) -> Result<Vec<Provider>, AppError> {
+    pub async fn select_providers(&self, app_type: &AppType) -> Result<Vec<Provider>, AppError> {
         // 代理模式下路由到代理路由那家，和直连指针无关。
-        let current_provider = AppType::from_str(app_type).ok().and_then(|app_enum| {
-            crate::mode::current::provider_in_use(&self.db, &app_enum)
-                .ok()
-                .flatten()
-        });
         let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type).await {
             Ok(config) => config.auto_failover_enabled,
             Err(e) => {
@@ -58,17 +80,23 @@ impl ProviderRouter {
                 false
             }
         };
-        self.select_providers_with_current(app_type, current_provider, auto_failover_enabled)
+        let app = app_type.clone();
+        let (current, queue) = self
+            .db
+            .run_blocking(move |db| {
+                crate::mode::current::routing_providers(db, &app, auto_failover_enabled)
+            })
+            .await?;
+        self.select_providers_from_snapshot(app_type, current, queue, auto_failover_enabled)
             .await
     }
 
-    /// 同 [`Self::select_providers`]，正在用的那家由调用方给出：处理请求时上下文已经读过
-    /// 一次（要读 `live-state.json` 和这一行），不用每个请求再读一遍，两处用的也一定是
-    /// 同一家。故障转移开关也沿用本次请求已读取的配置。
-    pub async fn select_providers_with_current(
+    /// The current provider and retry queue come from one routing snapshot.
+    pub(crate) async fn select_providers_from_snapshot(
         &self,
-        app_type: &str,
+        app_type: &AppType,
         current_provider: Option<Provider>,
+        queue: Vec<Provider>,
         auto_failover_enabled: bool,
     ) -> Result<Vec<Provider>, AppError> {
         let mut result = Vec::new();
@@ -88,14 +116,19 @@ impl ProviderRouter {
         } else if auto_failover_enabled {
             // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
             // 使用 DAO 返回的排序结果，确保和前端展示一致
-            for provider in self.db.get_failover_providers(app_type)? {
-                if !provider_supports_failover(app_type, &provider) {
+            for provider in queue {
+                if !provider_supports_failover(app_type, &provider)
+                    || current_provider
+                        .as_ref()
+                        .is_some_and(|route| !same_wire_protocol(app_type, route, &provider))
+                {
                     continue;
                 }
                 total_providers += 1;
 
-                let circuit_key = format!("{app_type}:{}", provider.id);
-                let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
+                let breaker = self
+                    .get_or_create_circuit_breaker(app_type, &provider.id)
+                    .await;
 
                 if breaker.is_available().await {
                     result.push(provider);
@@ -135,21 +168,29 @@ impl ProviderRouter {
     pub async fn allow_provider_request(
         &self,
         provider_id: &str,
-        app_type: &str,
-    ) -> AllowRequestResult {
-        let circuit_key = format!("{app_type}:{provider_id}");
-        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-        breaker.allow_request().await
+        app_type: &AppType,
+    ) -> ProviderPermit {
+        let breaker = self
+            .get_or_create_circuit_breaker(app_type, provider_id)
+            .await;
+        let result = breaker.allow_request().await;
+        // 拿到名额和交给 guard 之间不能有 await，否则在这里被取消同样会漏还。
+        let guard = result
+            .used_half_open_permit
+            .then(|| HalfOpenPermitGuard::new(breaker, result.half_open_round));
+        ProviderPermit {
+            allowed: result.allowed,
+            used_half_open_permit: result.used_half_open_permit,
+            _guard: guard,
+        }
     }
 
     /// 记录供应商请求结果
-    ///
-    /// 注意：`permit` 由调用方在调用此方法前通过 `permit.take().map(|g| g.disarm())`
-    /// 显式 disarm（或让 guard 自然 Drop），本方法不再接受 `used_half_open_permit: bool`。
     pub async fn record_result(
         &self,
         provider_id: &str,
-        app_type: &str,
+        app_type: &AppType,
+        used_half_open_permit: bool,
         success: bool,
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
@@ -160,13 +201,14 @@ impl ProviderRouter {
         };
 
         // 2. 更新熔断器状态
-        let circuit_key = format!("{app_type}:{provider_id}");
-        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
+        let breaker = self
+            .get_or_create_circuit_breaker(app_type, provider_id)
+            .await;
 
         if success {
-            breaker.record_success().await;
+            breaker.record_success(used_half_open_permit).await;
         } else {
-            breaker.record_failure().await;
+            breaker.record_failure(used_half_open_permit).await;
         }
 
         // 3. 更新数据库健康状态（使用配置的阈值）
@@ -183,57 +225,8 @@ impl ProviderRouter {
         Ok(())
     }
 
-    /// 重置熔断器（手动恢复）
-    pub async fn reset_circuit_breaker(&self, circuit_key: &str) {
-        let breakers = self.circuit_breakers.read().await;
-        if let Some(breaker) = breakers.get(circuit_key) {
-            breaker.reset().await;
-        }
-    }
-
-    /// 重置指定供应商的熔断器
-    pub async fn reset_provider_breaker(&self, provider_id: &str, app_type: &str) {
-        let circuit_key = format!("{app_type}:{provider_id}");
-        self.reset_circuit_breaker(&circuit_key).await;
-    }
-
-    /// 仅释放 HalfOpen permit，不影响健康统计（neutral 接口）
-    ///
-    /// 用于整流器等场景：请求结果不应计入 Provider 健康度，
-    /// 但仍需释放占用的探测名额，避免 HalfOpen 状态卡死。
-    ///
-    /// `permit` 由调用方移交进来（不再接受 `used_half_open_permit: bool`）：
-    /// `Some(guard)` 表示这次请求**真的**占到了一个 HalfOpen 名额，`None` 表示没有。
-    /// **`None` 时必须完全不碰熔断器** —— 下面的 `get_or_create_circuit_breaker`
-    /// 会为这家凭空建出一条 (0,0) 的熔断记录，破坏"这家从没被熔断过 ⇒ 查不到记录"
-    /// 的语义（`breaker()` 测试助手与 UI 都依赖它）。
-    pub async fn release_permit_neutral(
-        &self,
-        provider_id: &str,
-        app_type: &str,
-        permit: Option<HalfOpenPermitGuard>,
-    ) {
-        let Some(guard) = permit else {
-            return;
-        };
-        let circuit_key = format!("{app_type}:{provider_id}");
-        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-        breaker.release_half_open_permit();
-        // permit 的真正释放由 guard 负责（它与 breaker 共享同一个计数），
-        // 上面那次 release 只是幂等兜底：先减到 0，disarm 见 0 直接返回。
-        guard.disarm();
-    }
-
-    /// 更新所有熔断器的配置（热更新）
-    pub async fn update_all_configs(&self, config: CircuitBreakerConfig) {
-        let breakers = self.circuit_breakers.read().await;
-        for breaker in breakers.values() {
-            breaker.update_config(config.clone()).await;
-        }
-    }
-
     /// 更新指定应用已创建熔断器的配置（热更新）
-    pub async fn update_app_configs(&self, app_type: &str, config: CircuitBreakerConfig) {
+    pub async fn update_app_configs(&self, app_type: &AppType, config: CircuitBreakerConfig) {
         let prefix = format!("{app_type}:");
         let breakers = self.circuit_breakers.read().await;
         for (key, breaker) in breakers.iter() {
@@ -243,12 +236,27 @@ impl ProviderRouter {
         }
     }
 
+    /// 丢掉熔断器状态（`provider_id` 为 `None` 时丢掉这个应用的全部）。DB 里的健康状态被清掉
+    /// 时调用：不丢的话卡片显示健康，路由却还在跳过它，直到熔断超时。
+    pub async fn forget(&self, app_type: &AppType, provider_id: Option<&str>) {
+        let mut breakers = self.circuit_breakers.write().await;
+        match provider_id {
+            Some(provider_id) => {
+                breakers.remove(&format!("{app_type}:{provider_id}"));
+            }
+            None => {
+                let prefix = format!("{app_type}:");
+                breakers.retain(|key, _| !key.starts_with(&prefix));
+            }
+        }
+    }
+
     /// 获取熔断器状态
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn get_circuit_breaker_stats(
         &self,
         provider_id: &str,
-        app_type: &str,
+        app_type: &AppType,
     ) -> Option<crate::proxy::circuit_breaker::CircuitBreakerStats> {
         let circuit_key = format!("{app_type}:{provider_id}");
         let breakers = self.circuit_breakers.read().await;
@@ -261,11 +269,16 @@ impl ProviderRouter {
     }
 
     /// 获取或创建熔断器
-    async fn get_or_create_circuit_breaker(&self, key: &str) -> Arc<CircuitBreaker> {
+    async fn get_or_create_circuit_breaker(
+        &self,
+        app_type: &AppType,
+        provider_id: &str,
+    ) -> Arc<CircuitBreaker> {
+        let key = format!("{app_type}:{provider_id}");
         // 先尝试读锁获取
         {
             let breakers = self.circuit_breakers.read().await;
-            if let Some(breaker) = breakers.get(key) {
+            if let Some(breaker) = breakers.get(&key) {
                 return breaker.clone();
             }
         }
@@ -274,12 +287,9 @@ impl ProviderRouter {
         let mut breakers = self.circuit_breakers.write().await;
 
         // 双重检查，防止竞争条件
-        if let Some(breaker) = breakers.get(key) {
+        if let Some(breaker) = breakers.get(&key) {
             return breaker.clone();
         }
-
-        // 从 key 中提取 app_type (格式: "app_type:provider_id")
-        let app_type = key.split(':').next().unwrap_or("claude");
 
         // 按应用独立读取熔断器配置
         let config = match self.db.get_proxy_config_for_app(app_type).await {
@@ -293,8 +303,8 @@ impl ProviderRouter {
             Err(_) => crate::proxy::circuit_breaker::CircuitBreakerConfig::default(),
         };
 
-        let breaker = Arc::new(CircuitBreaker::new(config).with_label(key));
-        breakers.insert(key.to_string(), breaker.clone());
+        let breaker = Arc::new(CircuitBreaker::new(config).with_label(key.as_str()));
+        breakers.insert(key, breaker.clone());
 
         breaker
     }
@@ -305,10 +315,9 @@ mod tests {
     use super::*;
     use crate::database::Database;
     use crate::provider::{AuthBinding, AuthBindingSource, ProviderMeta};
+    use crate::test_support::TempUserHome;
     use serde_json::json;
     use serial_test::serial;
-    use std::env;
-    use tempfile::TempDir;
 
     fn managed_codex_official(id: &str, account_id: &str) -> Provider {
         let mut provider = Provider::with_id(
@@ -330,69 +339,29 @@ mod tests {
         provider
     }
 
-    struct TempHome {
-        #[allow(dead_code)]
-        dir: TempDir,
-        original_home: Option<String>,
-        original_userprofile: Option<String>,
-        original_test_home: Option<String>,
-    }
-
-    impl TempHome {
-        fn new() -> Self {
-            let dir = TempDir::new().expect("failed to create temp home");
-            let original_home = env::var("HOME").ok();
-            let original_userprofile = env::var("USERPROFILE").ok();
-            let original_test_home = env::var("CC_SWITCH_TEST_HOME").ok();
-
-            env::set_var("HOME", dir.path());
-            env::set_var("USERPROFILE", dir.path());
-            env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-            crate::settings::reload_settings().expect("reload settings");
-
-            Self {
-                dir,
-                original_home,
-                original_userprofile,
-                original_test_home,
-            }
-        }
-    }
-
-    impl Drop for TempHome {
-        fn drop(&mut self) {
-            match &self.original_home {
-                Some(value) => env::set_var("HOME", value),
-                None => env::remove_var("HOME"),
-            }
-
-            match &self.original_userprofile {
-                Some(value) => env::set_var("USERPROFILE", value),
-                None => env::remove_var("USERPROFILE"),
-            }
-
-            match &self.original_test_home {
-                Some(value) => env::set_var("CC_SWITCH_TEST_HOME", value),
-                None => env::remove_var("CC_SWITCH_TEST_HOME"),
-            }
-        }
+    fn temp_home() -> TempUserHome {
+        let home = TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        home
     }
 
     #[tokio::test]
     #[serial]
     async fn test_provider_router_creation() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
         let router = ProviderRouter::new(db);
 
-        let breaker = router.get_or_create_circuit_breaker("claude:test").await;
+        let breaker = router
+            .get_or_create_circuit_breaker(&AppType::Claude, "test")
+            .await;
         assert!(breaker.allow_request().await.allowed);
     }
 
     #[tokio::test]
     #[serial]
     async fn test_failover_disabled_uses_current_provider() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
 
         let provider_a =
@@ -400,13 +369,13 @@ mod tests {
         let provider_b =
             Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
 
-        db.save_provider("claude", &provider_a).unwrap();
-        db.save_provider("claude", &provider_b).unwrap();
-        db.set_current_provider("claude", "a").unwrap();
-        db.add_to_failover_queue("claude", "b").unwrap();
+        db.save_provider(&AppType::Claude, &provider_a).unwrap();
+        db.save_provider(&AppType::Claude, &provider_b).unwrap();
+        db.set_current_provider(&AppType::Claude, "a").unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "b").unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
+        let providers = router.select_providers(&AppType::Claude).await.unwrap();
 
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "a");
@@ -415,7 +384,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_failover_enabled_uses_queue_order_ignoring_current() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
 
         // 设置 sort_index 来控制顺序：b=1, a=2
@@ -426,20 +395,20 @@ mod tests {
             Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
         provider_b.sort_index = Some(1);
 
-        db.save_provider("claude", &provider_a).unwrap();
-        db.save_provider("claude", &provider_b).unwrap();
-        db.set_current_provider("claude", "a").unwrap();
+        db.save_provider(&AppType::Claude, &provider_a).unwrap();
+        db.save_provider(&AppType::Claude, &provider_b).unwrap();
+        db.set_current_provider(&AppType::Claude, "a").unwrap();
 
-        db.add_to_failover_queue("claude", "b").unwrap();
-        db.add_to_failover_queue("claude", "a").unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "b").unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "a").unwrap();
 
         // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Claude).await.unwrap();
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
+        let providers = router.select_providers(&AppType::Claude).await.unwrap();
 
         assert_eq!(providers.len(), 2);
         // 故障转移开启时：仅按队列顺序选择（忽略当前供应商）
@@ -449,8 +418,38 @@ mod tests {
 
     #[tokio::test]
     #[serial]
+    async fn an_unreadable_queue_member_is_skipped_and_the_rest_still_serve() {
+        let _home = temp_home();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b"] {
+            let provider = Provider::with_id(id.to_string(), id.to_string(), json!({}), None);
+            db.save_provider(&AppType::Claude, &provider).unwrap();
+            db.add_to_failover_queue(&AppType::Claude, id).unwrap();
+        }
+        db.set_current_provider(&AppType::Claude, "a").unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE providers SET meta = '{' WHERE app_type = 'claude' AND id = 'a'",
+                [],
+            )
+            .unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Claude).await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let providers = router.select_providers(&AppType::Claude).await.unwrap();
+
+        let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["b"]);
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn test_failover_enabled_uses_queue_only_even_if_current_not_in_queue() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
 
         let provider_a =
@@ -459,19 +458,19 @@ mod tests {
             Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
         provider_b.sort_index = Some(1);
 
-        db.save_provider("claude", &provider_a).unwrap();
-        db.save_provider("claude", &provider_b).unwrap();
-        db.set_current_provider("claude", "a").unwrap();
+        db.save_provider(&AppType::Claude, &provider_a).unwrap();
+        db.save_provider(&AppType::Claude, &provider_b).unwrap();
+        db.set_current_provider(&AppType::Claude, "a").unwrap();
 
         // 只把 b 加入故障转移队列（模拟“当前供应商不在队列里”的常见配置）
-        db.add_to_failover_queue("claude", "b").unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "b").unwrap();
 
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Claude).await.unwrap();
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
+        let providers = router.select_providers(&AppType::Claude).await.unwrap();
 
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "b");
@@ -480,7 +479,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn codex_official_current_stays_single_route_when_failover_is_stale() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
         let official = managed_codex_official("official-a", "account-a");
         let fallback = Provider::with_id(
@@ -489,17 +488,19 @@ mod tests {
             json!({}),
             None,
         );
-        db.save_provider("codex", &official).unwrap();
-        db.save_provider("codex", &fallback).unwrap();
-        db.set_current_provider("codex", &official.id).unwrap();
-        db.add_to_failover_queue("codex", &fallback.id).unwrap();
+        db.save_provider(&AppType::Codex, &official).unwrap();
+        db.save_provider(&AppType::Codex, &fallback).unwrap();
+        db.set_current_provider(&AppType::Codex, &official.id)
+            .unwrap();
+        db.add_to_failover_queue(&AppType::Codex, &fallback.id)
+            .unwrap();
 
-        let mut config = db.get_proxy_config_for_app("codex").await.unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Codex).await.unwrap();
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let providers = ProviderRouter::new(db)
-            .select_providers("codex")
+            .select_providers(&AppType::Codex)
             .await
             .unwrap();
         assert_eq!(providers.len(), 1);
@@ -508,8 +509,92 @@ mod tests {
 
     #[tokio::test]
     #[serial]
+    async fn committed_codex_account_change_is_visible_to_failover_selection() {
+        if crate::config::sqlite_unsupported_in_temp_dir() {
+            return;
+        }
+        let home = temp_home();
+        let db = Arc::new(Database::init().unwrap());
+        let app = AppType::Codex;
+        let mut current = Provider::with_id(
+            "account".into(),
+            "OpenAI".into(),
+            json!({"auth": {"OPENAI_API_KEY": "fixture-key"}, "config": ""}),
+            None,
+        );
+        current.category = Some("official".into());
+        current.in_failover_queue = true;
+        current.sort_index = Some(0);
+        let mut fallback = Provider::with_id("fallback".into(), "Fallback".into(), json!({}), None);
+        fallback.in_failover_queue = true;
+        fallback.sort_index = Some(1);
+        db.save_provider(&app, &current).unwrap();
+        db.save_provider(&app, &fallback).unwrap();
+        db.set_current_provider(&app, &current.id).unwrap();
+        let mut config = db.get_proxy_config_for_app(&app).await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        let state = crate::proxy::server::ProxyState::for_test(db);
+        let router = &state.provider_router;
+        let request_context = || async {
+            crate::proxy::handler_context::RequestContext::new(
+                &state,
+                &json!({"model": "fixture"}),
+                &axum::http::HeaderMap::new(),
+                AppType::Codex,
+                "Codex",
+                "codex",
+                None,
+            )
+            .await
+            .unwrap()
+        };
+        let ids = |providers: &[Provider]| {
+            providers
+                .iter()
+                .map(|provider| provider.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&router.select_providers(&app).await.unwrap()),
+            ["account", "fallback"]
+        );
+        assert_eq!(
+            ids(request_context().await.get_providers()),
+            ["account", "fallback"]
+        );
+
+        let writer =
+            rusqlite::Connection::open(home.path().join(".cc-switch/cc-switch.db")).unwrap();
+        writer.execute(
+            "UPDATE providers SET settings_config = json_remove(settings_config, '$.auth.OPENAI_API_KEY')
+             WHERE app_type = 'codex' AND id = 'account'",
+            [],
+        ).unwrap();
+        let context = request_context().await;
+        assert_eq!(context.current_provider_id, "account");
+        assert_eq!(ids(context.get_providers()), ["account"]);
+        assert_eq!(
+            ids(&router.select_providers(&app).await.unwrap()),
+            ["account"]
+        );
+
+        // An explicit account still routes to itself when it is outside the retry queue.
+        writer.execute(
+            "UPDATE providers SET in_failover_queue = 0 WHERE app_type = 'codex' AND id = 'account'",
+            [],
+        ).unwrap();
+        assert_eq!(ids(request_context().await.get_providers()), ["account"]);
+        assert_eq!(
+            ids(&router.select_providers(&app).await.unwrap()),
+            ["account"]
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn stale_codex_official_queue_entries_are_not_retry_targets() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
         let current = Provider::with_id(
             "third-party".to_string(),
@@ -524,19 +609,22 @@ mod tests {
             json!({}),
             None,
         );
-        db.save_provider("codex", &current).unwrap();
-        db.save_provider("codex", &official).unwrap();
-        db.save_provider("codex", &fallback).unwrap();
-        db.set_current_provider("codex", &current.id).unwrap();
-        db.add_to_failover_queue("codex", &official.id).unwrap();
-        db.add_to_failover_queue("codex", &fallback.id).unwrap();
+        db.save_provider(&AppType::Codex, &current).unwrap();
+        db.save_provider(&AppType::Codex, &official).unwrap();
+        db.save_provider(&AppType::Codex, &fallback).unwrap();
+        db.set_current_provider(&AppType::Codex, &current.id)
+            .unwrap();
+        db.add_to_failover_queue(&AppType::Codex, &official.id)
+            .unwrap();
+        db.add_to_failover_queue(&AppType::Codex, &fallback.id)
+            .unwrap();
 
-        let mut config = db.get_proxy_config_for_app("codex").await.unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Codex).await.unwrap();
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let providers = ProviderRouter::new(db)
-            .select_providers("codex")
+            .select_providers(&AppType::Codex)
             .await
             .unwrap();
         assert_eq!(
@@ -548,71 +636,139 @@ mod tests {
         );
     }
 
+    fn agy_card(id: &str, sort: usize, settings: serde_json::Value) -> Provider {
+        let mut provider = Provider::with_id(id.to_string(), id.to_string(), settings, None);
+        provider.sort_index = Some(sort);
+        provider
+    }
+
+    /// agy 一个网关一种协议：队列里只有和路由那家同协议、能当路由的卡接请求。
+    #[tokio::test]
+    #[serial]
+    async fn agy_failover_keeps_only_routable_cards_of_the_route_protocol() {
+        let _home = temp_home();
+        let db = Arc::new(Database::memory().unwrap());
+        let genai =
+            |url: &str| json!({"env": {"GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": url}});
+        let mut official = agy_card("google", 0, json!({"env": {}}));
+        official.category = Some("official".into());
+        let cards = [
+            agy_card(
+                "deepseek",
+                1,
+                json!({"env": {"GEMINI_API_KEY": "k",
+                    "GOOGLE_GEMINI_BASE_URL": "https://api.deepseek.com/v1"},
+                    "gateway": {"wireProtocol": "openai"}}),
+            ),
+            official,
+            agy_card(
+                "keyless",
+                2,
+                json!({"env": {"GOOGLE_GEMINI_BASE_URL": "https://k.test"}}),
+            ),
+            agy_card("rc", 3, genai("https://rc.test")),
+            agy_card("packy", 4, genai("https://packy.test")),
+        ];
+        for card in &cards {
+            db.save_provider(&AppType::Agy, card).unwrap();
+            db.add_to_failover_queue(&AppType::Agy, &card.id).unwrap();
+        }
+        db.set_current_provider(&AppType::Agy, "packy").unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Agy).await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let ids = |providers: Vec<Provider>| {
+            providers
+                .into_iter()
+                .map(|provider| provider.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(router.select_providers(&AppType::Agy).await.unwrap()),
+            ["rc", "packy"]
+        );
+
+        // 路由换到 openai 那家：只剩它自己
+        db.set_current_provider(&AppType::Agy, "deepseek").unwrap();
+        assert_eq!(
+            ids(router.select_providers(&AppType::Agy).await.unwrap()),
+            ["deepseek"]
+        );
+    }
+
     #[tokio::test]
     #[serial]
     async fn test_select_providers_does_not_consume_half_open_permit() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
-
-        db.update_circuit_breaker_config(&CircuitBreakerConfig {
-            failure_threshold: 1,
-            timeout_seconds: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
 
         let provider_a =
             Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
         let provider_b =
             Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
 
-        db.save_provider("claude", &provider_a).unwrap();
-        db.save_provider("claude", &provider_b).unwrap();
+        db.save_provider(&AppType::Claude, &provider_a).unwrap();
+        db.save_provider(&AppType::Claude, &provider_b).unwrap();
 
-        db.add_to_failover_queue("claude", "a").unwrap();
-        db.add_to_failover_queue("claude", "b").unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "a").unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "b").unwrap();
 
         // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Claude).await.unwrap();
+        // 1 次失败即熔断，0 秒超时立即进入 HalfOpen
+        config.circuit_failure_threshold = 1;
+        config.circuit_success_threshold = 2;
+        config.circuit_timeout_seconds = 0;
+        config.circuit_error_rate_threshold = 0.6;
+        config.circuit_min_requests = 10;
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = ProviderRouter::new(db.clone());
 
         router
-            .record_result("b", "claude", false, Some("fail".to_string()))
+            .record_result(
+                "b",
+                &AppType::Claude,
+                false,
+                false,
+                Some("fail".to_string()),
+            )
             .await
             .unwrap();
 
-        let providers = router.select_providers("claude").await.unwrap();
+        let providers = router.select_providers(&AppType::Claude).await.unwrap();
         assert_eq!(providers.len(), 2);
 
-        assert!(router.allow_provider_request("b", "claude").await.allowed);
+        assert!(
+            router
+                .allow_provider_request("b", &AppType::Claude)
+                .await
+                .allowed
+        );
     }
 
     #[tokio::test]
     #[serial]
     async fn test_dropping_permit_frees_half_open_slot() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
-
-        // 配置熔断器：1 次失败即熔断，0 秒超时立即进入 HalfOpen
-        db.update_circuit_breaker_config(&CircuitBreakerConfig {
-            failure_threshold: 1,
-            timeout_seconds: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
 
         let provider_a =
             Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        db.save_provider("claude", &provider_a).unwrap();
-        db.add_to_failover_queue("claude", "a").unwrap();
+        db.save_provider(&AppType::Claude, &provider_a).unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "a").unwrap();
 
         // 启用自动故障转移
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Claude).await.unwrap();
+        // 1 次失败即熔断，0 秒超时立即进入 HalfOpen
+        config.circuit_failure_threshold = 1;
+        config.circuit_success_threshold = 2;
+        config.circuit_timeout_seconds = 0;
+        config.circuit_error_rate_threshold = 0.6;
+        config.circuit_min_requests = 10;
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
@@ -620,83 +776,32 @@ mod tests {
 
         // 触发熔断：1 次失败
         router
-            .record_result("a", "claude", false, Some("fail".to_string()))
+            .record_result(
+                "a",
+                &AppType::Claude,
+                false,
+                false,
+                Some("fail".to_string()),
+            )
             .await
             .unwrap();
 
         // 第一次请求：获取 HalfOpen 探测名额
-        let first = router.allow_provider_request("a", "claude").await;
+        let first = router.allow_provider_request("a", &AppType::Claude).await;
         assert!(first.allowed);
-        assert!(first.permit.is_some());
+        assert!(first.used_half_open_permit);
 
         // 第二次请求应被拒绝（名额已被占用）
-        let second = router.allow_provider_request("a", "claude").await;
+        let second = router.allow_provider_request("a", &AppType::Claude).await;
         assert!(!second.allowed);
 
         // 第一次请求结束（或被中途丢弃）：放行结果一 drop 就归还名额
         drop(first);
 
         // 第三次请求应被允许（名额已释放）
-        let third = router.allow_provider_request("a", "claude").await;
+        let third = router.allow_provider_request("a", &AppType::Claude).await;
         assert!(third.allowed);
-        assert!(third.permit.is_some());
-    }
-
-    /// 整流器等 neutral 场景：把 guard 的所有权移交给 `release_permit_neutral`，
-    /// 由它归还名额（不影响健康统计）。
-    #[tokio::test]
-    #[serial]
-    async fn test_release_permit_neutral_frees_half_open_slot() {
-        let _home = TempHome::new();
-        let db = Arc::new(Database::memory().unwrap());
-
-        // 配置熔断器：1 次失败即熔断，0 秒超时立即进入 HalfOpen
-        db.update_circuit_breaker_config(&CircuitBreakerConfig {
-            failure_threshold: 1,
-            timeout_seconds: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-        let provider_a =
-            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        db.save_provider("claude", &provider_a).unwrap();
-        db.add_to_failover_queue("claude", "a").unwrap();
-
-        // 启用自动故障转移
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
-
-        let router = ProviderRouter::new(db.clone());
-
-        // 触发熔断：1 次失败
-        router
-            .record_result("a", "claude", false, Some("fail".to_string()))
-            .await
-            .unwrap();
-
-        // 第一次请求：获取 HalfOpen 探测名额
-        let first = router.allow_provider_request("a", "claude").await;
-        assert!(first.allowed);
-        assert!(first.permit.is_some());
-
-        // 第二次请求应被拒绝（名额已被占用）
-        let second = router.allow_provider_request("a", "claude").await;
-        assert!(!second.allowed);
-
-        // 使用 release_permit_neutral 释放名额（不影响健康统计）。
-        // 把 guard 的所有权移交给它（而不是先 disarm），由它负责释放。
-        let first_guard = first.permit.expect("first.permit must be Some");
-        router
-            .release_permit_neutral("a", "claude", Some(first_guard))
-            .await;
-
-        // 第三次请求应被允许（名额已释放）
-        let third = router.allow_provider_request("a", "claude").await;
-        assert!(third.allowed);
-        assert!(third.permit.is_some());
+        assert!(third.used_half_open_permit);
     }
 
     /// 拿着探测名额的请求被中途丢弃（客户端断开取消了 future）也要归还名额，
@@ -704,26 +809,31 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_cancelled_probe_returns_half_open_slot() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
-        db.update_circuit_breaker_config(&CircuitBreakerConfig {
-            failure_threshold: 1,
-            timeout_seconds: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
         let provider_a =
             Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        db.save_provider("claude", &provider_a).unwrap();
-        db.add_to_failover_queue("claude", "a").unwrap();
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        db.save_provider(&AppType::Claude, &provider_a).unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "a").unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Claude).await.unwrap();
+        // 1 次失败即熔断，0 秒超时立即进入 HalfOpen
+        config.circuit_failure_threshold = 1;
+        config.circuit_success_threshold = 2;
+        config.circuit_timeout_seconds = 0;
+        config.circuit_error_rate_threshold = 0.6;
+        config.circuit_min_requests = 10;
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = Arc::new(ProviderRouter::new(db.clone()));
         router
-            .record_result("a", "claude", false, Some("fail".to_string()))
+            .record_result(
+                "a",
+                &AppType::Claude,
+                false,
+                false,
+                Some("fail".to_string()),
+            )
             .await
             .unwrap();
 
@@ -731,71 +841,96 @@ mod tests {
         let (acquired_tx, acquired_rx) = tokio::sync::oneshot::channel();
         let probe_router = router.clone();
         let probe = tokio::spawn(async move {
-            let permit = probe_router.allow_provider_request("a", "claude").await;
-            let _ = acquired_tx.send((permit.allowed, permit.permit.is_some()));
+            let permit = probe_router
+                .allow_provider_request("a", &AppType::Claude)
+                .await;
+            let _ = acquired_tx.send((permit.allowed, permit.used_half_open_permit));
             std::future::pending::<()>().await;
             drop(permit);
         });
         assert_eq!(acquired_rx.await.unwrap(), (true, true));
-        assert!(!router.allow_provider_request("a", "claude").await.allowed);
+        assert!(
+            !router
+                .allow_provider_request("a", &AppType::Claude)
+                .await
+                .allowed
+        );
 
         probe.abort();
         let _ = probe.await;
 
-        let next = router.allow_provider_request("a", "claude").await;
+        let next = router.allow_provider_request("a", &AppType::Claude).await;
         assert!(next.allowed);
-        assert!(next.permit.is_some());
+        assert!(next.used_half_open_permit);
     }
 
-    /// 上一轮探测的放行结果还没 drop 时，不允许开新一轮探测——否则同一时刻会有
-    /// 两个探测请求在飞，max_half_open_requests=1 的限流被打破。
-    ///
-    /// 本地实现用 permit-first check 保证这一点：转换 Open → HalfOpen 之前先确认
-    /// 没有 in-flight probe（counter == 0）；上游用的是"轮次编号"机制（允许开新一轮，
-    /// 但旧 permit 只能作废自己那一轮的名额），两者对同一个不变量的两种实现。
+    /// 上一轮探测的放行结果晚到 drop，不能把新一轮正在进行的探测名额还掉，
+    /// 否则同一轮会同时放出两个探测请求。
     #[tokio::test]
     #[serial]
     async fn test_stale_probe_permit_does_not_free_next_round_slot() {
-        let _home = TempHome::new();
+        let _home = temp_home();
         let db = Arc::new(Database::memory().unwrap());
-        db.update_circuit_breaker_config(&CircuitBreakerConfig {
-            failure_threshold: 1,
-            timeout_seconds: 0,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
         let provider_a =
             Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
-        db.save_provider("claude", &provider_a).unwrap();
-        db.add_to_failover_queue("claude", "a").unwrap();
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        db.save_provider(&AppType::Claude, &provider_a).unwrap();
+        db.add_to_failover_queue(&AppType::Claude, "a").unwrap();
+        let mut config = db.get_proxy_config_for_app(&AppType::Claude).await.unwrap();
+        // 1 次失败即熔断，0 秒超时立即进入 HalfOpen
+        config.circuit_failure_threshold = 1;
+        config.circuit_success_threshold = 2;
+        config.circuit_timeout_seconds = 0;
+        config.circuit_error_rate_threshold = 0.6;
+        config.circuit_min_requests = 10;
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = ProviderRouter::new(db.clone());
         router
-            .record_result("a", "claude", false, Some("fail".to_string()))
+            .record_result(
+                "a",
+                &AppType::Claude,
+                false,
+                false,
+                Some("fail".to_string()),
+            )
             .await
             .unwrap();
 
         // A 拿到第一轮的名额，探测失败 → Open（A 的放行结果还没 drop）
-        let a = router.allow_provider_request("a", "claude").await;
-        assert!(a.permit.is_some());
+        let a = router.allow_provider_request("a", &AppType::Claude).await;
+        assert!(a.used_half_open_permit);
         router
-            .record_result("a", "claude", false, Some("fail".to_string()))
+            .record_result(
+                "a",
+                &AppType::Claude,
+                false,
+                false,
+                Some("fail".to_string()),
+            )
             .await
             .unwrap();
 
-        // 超时为 0，但 A 的名额还占着：permit-first check 挡住新一轮探测
-        let b = router.allow_provider_request("a", "claude").await;
-        assert!(!b.allowed);
-        assert!(b.permit.is_none());
+        // 超时为 0：B 立刻进入第二轮并拿到名额
+        let b = router.allow_provider_request("a", &AppType::Claude).await;
+        assert!(b.allowed);
+        assert!(b.used_half_open_permit);
 
-        // A 这时才 drop：名额归还，新一轮探测可以放行
+        // A 这时才 drop：只能作废自己那一轮的名额，B 的还占着
         drop(a);
-        let c = router.allow_provider_request("a", "claude").await;
-        assert!(c.allowed);
-        assert!(c.permit.is_some());
+        assert!(
+            !router
+                .allow_provider_request("a", &AppType::Claude)
+                .await
+                .allowed
+        );
+
+        drop(b);
+        assert!(
+            router
+                .allow_provider_request("a", &AppType::Claude)
+                .await
+                .allowed
+        );
     }
 }

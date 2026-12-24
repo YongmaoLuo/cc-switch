@@ -13,8 +13,8 @@
 //! 原样可读。全量抹成同一个占位符等于把远程排障能力一并删掉 —— 那等于把洞换了
 //! 个位置，而不是堵上。
 
-use once_cell::sync::Lazy;
 use regex::Regex;
+use std::sync::LazyLock;
 
 /// 脱敏后单条错误的最大字节数。超长错误原样下发会被拿来当数据通道用。
 pub const MAX_ERROR_LEN: usize = 512;
@@ -26,7 +26,7 @@ pub const REDACTED: &str = "[REDACTED:API_KEY]";
 ///
 /// 匹配到「前缀 + 至少 8 个 token 字符」为止：更短的 `sk-` 片段（文档里的
 /// `sk-xxx` 占位示例）不是密钥，抹掉它只会让错误文本变得看不懂。
-static SK_KEY: Lazy<Regex> = Lazy::new(|| {
+static SK_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"sk-[A-Za-z0-9_\-]{8,}").expect("sk- 形态的 key 正则是常量，必须能编译")
 });
 
@@ -36,7 +36,7 @@ static SK_KEY: Lazy<Regex> = Lazy::new(|| {
 /// 「401 但没带头」排查动作完全不同，把头名一起抹掉等于把远程排障信息删了。
 /// 头名的 JSON 形态（`"Authorization": "Bearer …"`）一并覆盖，因为上游回显
 /// 通常把请求头序列化成 JSON 塞进错误体。
-static AUTH_HEADER: Lazy<Regex> = Lazy::new(|| {
+static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)(authorization["']?\s*[:=]\s*["']?\s*)((?:bearer|basic|token)\s+)?([^\s"',}\]]+)"#,
     )
@@ -46,8 +46,8 @@ static AUTH_HEADER: Lazy<Regex> = Lazy::new(|| {
 /// 无前缀的裸长十六进制串（32 位以上）。
 ///
 /// 下限取 32：短于此的十六进制串是哈希片段或错误码，不是密钥。
-static LONG_HEX: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\b[0-9a-f]{32,}\b").expect("长十六进制正则必须能编译"));
+static LONG_HEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b[0-9a-f]{32,}\b").expect("长十六进制正则必须能编译"));
 
 /// 对错误字符串做脱敏 + 截断，使其可安全下发给远程调用方。
 ///
